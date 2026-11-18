@@ -36,6 +36,7 @@ verbatim from `server/src/candle-spread/backtest-baselines.csv`.
 | **[v9](v9.md)** | v7 + proactive cover at 0.80 × W | v7's | + C4 proactive | `proactiveCoverFrac 0.80` | Live, paper. Parent of v9sg/v9ob; the cover-to-open-wait control |
 | **[v9sg](v9sg.md)** | v9 + stack gate | v9's; ADDS blocked while NQ 15m or 60m reads against (B6) | v9's | `stackGate:'nqNotAgainst'` | **Simulate-only** (feature test) |
 | **[v9ob](v9ob.md)** | v9 + open trend block | v9's; ANY open against trend A dropped (B3) | v9's | `openTrendBlock:'A'` | **Simulate-only** (feature test) |
+| v9ls | v9 + lock-and-stop | v9's until the book floor (working opens counted) first reaches $0; then NO opens of any kind for the rest of the day (latched) | v9's (covers / give-ups / raises keep running) | `lockStopFloor:0` | **Simulate-only** (feature test, 2026-11-18) |
 | **[v10/v11](v10-v11.md)** | Target engines: hold toward a close target / trade intraday touches of RTH lines | target rules | target rules | separate engine | **Backtest only**, not on the roster; live port in progress |
 | **[v12](v12.md)** | v6 opens, book protected by reversal-opens (REV) + jump guard instead of covers | v6's + E3 REV, E4 guard; ADD gate (B4) | none per position (C14) | `natural:'v12'` | **Simulate-only** |
 | **[v13](v13.md)** | v12 + continuous cover once a position is 30 min old | v12's | C1 after 30 min (C13) | `natural:'v13'`, `coverAfterMin 30` | **Simulate-only** |
@@ -114,7 +115,7 @@ together; signals.md has the exact conditions and which family uses which.
 | Strike placement | `vX-W` = adaptive **placement G**; `vX-W-cATM` = fixed at-the-money centred control (20/40 only); v21 `-fNN` = priced closest to f × W | `buildVariants`, `buildAtmComparators`, `buildOpensOnlyFamilies` |
 | Risk caps | governed `vX-W` / `-cATM` vs uncapped twin `vX-W-unc` (no governor, no floor offsets) | `buildUncapped` |
 
-**140 variants**: v0–v9 = 80 (30 governed + 30 `-unc` + 20 `-cATM`); v9sg + v9ob = 16 (`buildFeatureFamilies`);
+**148 variants**: v0–v9 = 80 (30 governed + 30 `-unc` + 20 `-cATM`); v9sg + v9ob + v9ls = 24 (`buildFeatureFamilies`);
 v12 + v13 = 16 (`buildNaturalFamilies`); v20 = 10 + v21 = 18 (`buildOpensOnlyFamilies`). Every builder routes
 through one hook, `applyExperiments`, so a flag reaches every shape.
 

@@ -1520,6 +1520,10 @@ const FEATURE_FAMILIES = [
   // v9ob: OPEN BLOCK — drop any open against trend A (15m structural + last completed hourly; trend sweep 2026-10-08:
   // the best risk arm fleet-wide, 20/40W maxDD much better, 10W total -27%).
   { parent: 'v9', tag: 'ob', label: '+ open block against trend A', flags: { openTrendBlock: 'A' } },
+  // v9ls: LOCK-AND-STOP — the first time the book floor (governor's view) is >= $0, no new opens for the rest of the day;
+  // covers / give-ups / raises keep working. Live 10-14..11-17 counterfactual: -$601k -> +$480k over 780 variant-days;
+  // the backtest has rejected floor-protection rules before (experiments log) — this family measures it live.
+  { parent: 'v9', tag: 'ls', label: '+ lock-and-stop at floor >= $0', flags: { lockStopFloor: 0 } },
 ];
 function buildFeatureFamilies(list) {
   const out = [];
@@ -2264,6 +2268,8 @@ function buildEngineDeps(run, live) {
       spreadWidth: run.spreadWidth,
       lateFloorAfterMin: run.lateFloorAfterMin != null ? run.lateFloorAfterMin : null,
       lateFloorGiveW: run.lateFloorGiveW != null ? run.lateFloorGiveW : null, lateFloorKeepLocked: run.lateFloorKeepLocked === true,
+      // LOCK-AND-STOP (trader.lockStopLatch; v9ls, 2026-11-18): once the book floor reaches this $, no new opens today.
+      lockStopFloor: run.lockStopFloor != null ? run.lockStopFloor : null,
       // Floor raise follows the CURRENT roster (and its env kill switch) even inside a sealed session —
       // trader.raiseFloor merges this over the record's frozen config. floorRaise is always explicit so
       // switching it off takes effect at once.

@@ -638,6 +638,28 @@ function runDay5m(bars, signalFn, opts = {}) {
   let guTrailLowers = 0;   // opts.giveUpTrail: bars on which a give-up'd cover's working price came down
   let decayStops = 0;   // covers forced to the market because the position decayed past opts.decayStop
   let gateCutoff = 0, gateFloor = 0, gateUnderwater = 0, gateC2oWait = 0, c2oFires = 0, c2oChasing = 0;   // opens blocked by the stop-opening gates
+  // LOCK-AND-STOP (opts.lockStopFloor, $; 2026-11-18, live: trader.lockStopLatch). LATCHED, unlike openFloorGate (which
+  // re-reads the floor every bar and lets opens resume once it dips): the first time a book exists and its floor — the
+  // governor's view, a working open counted as filled (floorOf(null, openLadderModel) = live govFloor) — is >= the
+  // threshold at an open decision, every OPEN path is refused for the rest of the day: signal opens, trend-floor opens,
+  // re-strike re-places, natural REV opens and reopen-after-cover. Covers, give-ups, raises, offsets, wings, flies and the
+  // jump guard keep running (they manage what is already held). A working open at the latch keeps working (it is in the
+  // floor that set the latch). Motivation: live 10-14..11-17, stopping opens at the first minute the floor reached 0
+  // turned -$601k into +$480k over 780 variant-days. Unset = no check at all (byte-identical).
+  const lockStopOn = opts.lockStopFloor != null && Number.isFinite(+opts.lockStopFloor);
+  let lockStopAt = null, lockStopEpoch = null, lockStopFloorAt = null, lockStopPending = false, lockStopBlocked = 0, lockStopReopens = 0, lockStopBook = null;
+  const lockStopCheck = (m, ep) => {
+    if (!lockStopOn) return false;
+    if (lockStopAt != null) return true;
+    if (!st.positions.length && !(openLadderModel && st.pendingOpen)) return false;   // no book yet: an empty book's floor is 0
+    const f = floorOf(null, openLadderModel);
+    if (f >= +opts.lockStopFloor) { lockStopAt = m; lockStopEpoch = ep; lockStopFloorAt = Math.round(f); lockStopPending = !!(openLadderModel && st.pendingOpen);
+      // recordReplay: the book that set the latch (the working open included), so a test can read it with the live helper
+      if (opts.recordReplay) lockStopBook = st.positions.concat(lockStopPending ? [{ ...st.pendingOpen.pos, side: st.pendingOpen.side }] : [])
+        .map((p) => JSON.parse(JSON.stringify({ side: p.side, hedge: !!p.hedge, legs: p.legs, limit: p.limit, covered: !!p.covered, coverLegs: p.coverLegs || null, coverLimit: p.coverLimit != null ? p.coverLimit : null })));
+      return true; }
+    return false;
+  };
   let flyCount = 0, flySpent = 0;      // valley-repair structures bought
   let lockEpoch = null, lockET = null;   // current bar's stamp, for cover-to-continue locks
   let govFirstBlockMin = null;   // reporting only: ET minute of the day's first open refused by the governor
@@ -1987,7 +2009,9 @@ function runDay5m(bars, signalFn, opts = {}) {
     // Neither touches covers, offsets or wings — risk-reducing trades keep running all session, which is
     // the whole point: stop adding exposure, keep repairing what is there.
     let openGated = false, gateWhy = null;
-    if (opts.openCutoffMin != null && etMinute(bars[i].dt) >= opts.openCutoffMin) { openGated = true; gateWhy = 'cutoff'; }
+    // LOCK-AND-STOP: the latch is read at EVERY decision, signal or not (live: lockStopLatch before the open chain).
+    if (lockStopCheck(etMinute(bars[i].dt), nowEpoch) && sig.openSide) { openGated = true; gateWhy = 'lockStop'; }
+    if (!openGated && opts.openCutoffMin != null && etMinute(bars[i].dt) >= opts.openCutoffMin) { openGated = true; gateWhy = 'cutoff'; }
     if (!openGated && opts.openFloorGate != null && st.positions.length) {
       const fl = floorOf(null);   // the book's guaranteed floor as it stands
       if (fl >= opts.openFloorGate) { openGated = true; gateWhy = 'floor'; }
@@ -2002,7 +2026,7 @@ function runDay5m(bars, signalFn, opts = {}) {
         : same.some((p) => legsMark(p.legs, S, tau, iv) < p.limit - opts.noAddUnderwater);
       if (under) { openGated = true; gateWhy = 'underwater'; }
     }
-    if (openGated) { if (gateWhy === 'cutoff') gateCutoff++; else if (gateWhy === 'underwater') gateUnderwater++; else gateFloor++; }
+    if (openGated) { if (gateWhy === 'lockStop') lockStopBlocked++; else if (gateWhy === 'cutoff') gateCutoff++; else if (gateWhy === 'underwater') gateUnderwater++; else gateFloor++; }
 
     // COVER TO OPEN (opts.coverToOpen = 'same' | 'both', opts.coverToOpenExtra = $ per spread over the give-up cap, or
     // 'mkt'; 2026-10-15, user — cover-to-stack in reverse): an open signal first sends every UNDERWATER uncovered
@@ -2278,6 +2302,7 @@ function runDay5m(bars, signalFn, opts = {}) {
           reason: 'reopen', sigEpoch: nowEpoch };
         const cand = { legs: o.legs, limit, covered: false };
         const _m = etMinute(bars[i].dt);
+        if (lockStopCheck(_m, nowEpoch)) { src.reopened = 'lock-stop'; lockStopReopens++; continue; }   // live: reopenAfterCover 'lock-stop'
         if (governed && -floorOf(cand, openLadderModel) > lossMax) { src.reopened = 'governor'; reo.gov++; continue; }
         const _late = lateFloorLimit(_m);
         if (_late != null && floorOf(cand, openLadderModel) < _late) { src.reopened = 'late'; reo.late++; continue; }
@@ -2477,6 +2502,10 @@ function runDay5m(bars, signalFn, opts = {}) {
     giveUpTakeNow: opts.giveUpTakeNowFrac != null ? guTakeNow : undefined,
     stallFires: opts.stallCoverMin != null ? stallFires : undefined,
     lateFloor: lateAfter != null ? { ref: lateRef, blocked: lateBlocked } : undefined,
+    // LOCK-AND-STOP: latchedAt = ET minute the latch set (null = never), latchedFloor = the floor that set it.
+    // latchedEpoch = that bar's stamp (positions' sigEpoch / openEpoch / coverEpoch scale); pendingAtLatch = a working open
+    // was counted in the floor that set it.
+    lockStop: lockStopOn ? { threshold: +opts.lockStopFloor, latchedAt: lockStopAt, latchedEpoch: lockStopEpoch, latchedFloor: lockStopFloorAt, pendingAtLatch: lockStopPending, opensBlocked: lockStopBlocked, reopensBlocked: lockStopReopens, ...(lockStopBook ? { book: lockStopBook } : {}) } : undefined,
     floorAt14, floorAt15,
     intradayFloorAvg: ifBars ? Math.round(ifSum / ifBars) : null, intradayFloorNonNegPct: ifBars ? Math.round(1000 * ifNonNeg / ifBars) / 10 : null,
     tents: st.positions.filter((p) => p.covered && !p.hedge).length,
