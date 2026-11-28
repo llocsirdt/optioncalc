@@ -23,6 +23,11 @@ const VC = require('../../server/src/candle-spread/variant-contract');
 // defaults like capital-recapture + leg-uniqueness are reflected in the baseline, not just per-variant knobs.
 const RUNS = buildRuns();
 
+// A FLAG AND ITS VALUE MUST ARRIVE AS TWO ARGUMENTS. zsh does not word-split an unquoted $var, so a loop that built
+// "--coverFillCloses 1" in a variable passed it as ONE argument: indexOf('--coverFillCloses') missed it and every arm
+// silently ran the control (2026-11-28, a whole 3-arm sweep came back byte-identical). Refuse such an argument.
+const _glued = process.argv.slice(2).filter((x) => /^--\S+\s/.test(x));
+if (_glued.length) { console.error(`argument(s) with a flag and value glued together (quote/word-split problem): ${_glued.map((x) => JSON.stringify(x)).join(', ')}`); process.exit(2); }
 const di = process.argv.indexOf('--dataDir');
 const DIR = di >= 0 ? process.argv[di + 1] : path.join(__dirname, '..', '..', 'tests', 'backtest', 'backtest-data-5m-nq');
 const DRY = process.argv.includes('--dry');
