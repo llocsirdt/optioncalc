@@ -46,6 +46,23 @@ const writeSettles = (file, add) => {
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dual-extend-'));
 execFileSync(process.execPath, [path.join(__dirname, 'build-dual-dataset.js'), '--out', tmp], { stdio: ['ignore', 'ignore', 'inherit'] });
+// FROZEN NDX TAIL (early closes). On 2026-11-27 (13:00 close) the NDX capture kept printing 26,726.3882 (the official
+// close) until 14:15, while /NQ kept moving. Left in, the backtest would open and work positions against a dead index
+// for 75 minutes, which live's tradability gate exists to stop. A trailing run of >= 3 bars whose px is flat at the
+// previous close is dropped; the settles.json 16:00 bar still carries the close. A no-op on every normal day, and
+// applied to the rebuild BEFORE the guard so a trimmed day still compares identical.
+const trimmed = [];
+for (const f of fs.readdirSync(tmp).filter((x) => x.endsWith('.json') && x.startsWith('backtest-'))) {
+  const fp = path.join(tmp, f), arr = JSON.parse(fs.readFileSync(fp, 'utf8'));
+  let k = arr.length;
+  while (k > 1) {
+    const b = arr[k - 1].px, prev = arr[k - 2].px;
+    if (!b || !prev || !(b.open === b.high && b.high === b.low && b.low === b.close && b.close === prev.close)) break;
+    k--;
+  }
+  if (arr.length - k >= 3) { fs.writeFileSync(fp, JSON.stringify(arr.slice(0, k))); trimmed.push(`${f.slice(13, 23)} (-${arr.length - k} bars)`); }
+}
+if (trimmed.length) console.log(`frozen NDX tail trimmed: ${trimmed.join(', ')}`);
 const existing = fs.readdirSync(DUAL).filter((f) => /^backtest-NDX-\d{4}-\d{2}-\d{2}\.json$/.test(f));
 const bad = existing.filter((f) => !fs.existsSync(path.join(tmp, f)) || !fs.readFileSync(path.join(tmp, f)).equals(fs.readFileSync(path.join(DUAL, f))));
 if (bad.length) { console.error(`GUARD FAILED: ${bad.length} committed day(s) did not rebuild identically: ${bad.join(', ')}`); process.exit(1); }
@@ -56,7 +73,8 @@ const settles = {}, added = [], noSettle = [], linked = [];
 for (const f of fresh) {
   const d = /(\d{4}-\d{2}-\d{2})/.exec(f)[1];
   const isNew = !existing.includes(f);
-  if (isNew && !DRY) fs.copyFileSync(path.join(tmp, f), path.join(DUAL, f));
+  const changed = !isNew && !DRY && !fs.readFileSync(path.join(tmp, f)).equals(fs.readFileSync(path.join(DUAL, f)));
+  if ((isNew || changed) && !DRY) fs.copyFileSync(path.join(tmp, f), path.join(DUAL, f));
   const link = path.join(COMB, f.replace(/^backtest-NDX-/, "backtest-NQ-"));   // combined links are named backtest-NQ-<date> so the set sorts by date
   if (!fs.existsSync(link)) { if (!DRY) fs.symlinkSync(`../backtest-data-5m-2026/${f}`, link); linked.push(d); }
   const s = settleOf(d);
