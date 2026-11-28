@@ -3,8 +3,8 @@
 // checked against the BUILT roster (buildRuns) and against what the backtest receives (optsFor).
 //   - v0 / v1 / v2 keep their own cover placement at every width (no cover range, no 'inside' give-up); v3+ keep the
 //     range at 20/40W (index.applyCoverStrikeChoice, COVER_GEOMETRY_BASELINES; user 2026-11-06).
-//   - reopenOnCover on every v0-v9 shape and the v9sg/v9ob copies; off v12/v13 (natural) and v20/v21 (opens-only).
-//   - simulateOnly on v9sg, v9ob, v12, v13, v20, v21 and on nothing else.
+//   - reopenOnCover on every v0-v9 shape and the v9sg/v9ob/v9ls copies; off v12/v13 (natural) and v20/v21 (opens-only).
+//   - simulateOnly on v9sg, v9ob, v9ls, v12, v13, v20, v21 and on nothing else.
 //   - the backtest never lowers a working cover (coverNeverLower with coverFillAtResting), like live; the trailing
 //     give-up is an experiment that stays off unless a sweep env sets it.
 const path = require('path'), fs = require('fs');
@@ -32,12 +32,12 @@ ok(new Set(runs.filter((r) => /^v[012]-20$/.test(r.variant)).map((r) => r.coverG
 
 // 2) reopen after cover
 for (const v of runs) {
-  const want = /^v[0-9](sg|ob)?-/.test(v.variant);
+  const want = /^v[0-9](sg|ob|ls)?-/.test(v.variant);
   ok(want ? v.reopenOnCover === true : v.reopenOnCover !== true, `${v.variant}: reopenOnCover ${v.reopenOnCover} (want ${want})`);
 }
 
 // 3) simulate-only
-const SIM = /^v(9sg|9ob|12|13|20|21)-/;
+const SIM = /^v(9sg|9ob|9ls|12|13|20|21)-/;
 for (const v of runs) ok(SIM.test(v.variant) ? v.simulateOnly === true : v.simulateOnly !== true, `${v.variant}: simulateOnly ${v.simulateOnly}`);
 
 // 4) what the backtest receives
@@ -46,7 +46,7 @@ for (const v of runs.filter((r) => r.simFillAtLimit && !r.opensOnly)) {
   const o = optsFor(v, { where: 'roster-rules test' });
   ok(o.coverFillAtResting === true && o.coverNeverLower === true, `${v.variant}: backtest covers never walk down (live parity)`);
   ok(o.giveUpTrail === undefined, `${v.variant}: trailing give-up off by default`);
-  ok(/^v[0-9](sg|ob)?-/.test(v.variant) ? o.reopenOnCover === true : o.reopenOnCover !== true, `${v.variant}: reopen reaches the backtest`);
+  ok(/^v[0-9](sg|ob|ls)?-/.test(v.variant) ? o.reopenOnCover === true : o.reopenOnCover !== true, `${v.variant}: reopen reaches the backtest`);
 }
 const one = runs.find((r) => r.variant === 'v7-40');
 ok(optsFor(one, { where: 't', coverNeverLower: false }).coverNeverLower === false, 'env.coverNeverLower=false reproduces the old model');

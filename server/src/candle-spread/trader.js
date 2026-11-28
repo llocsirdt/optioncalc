@@ -1106,6 +1106,28 @@ function lateFloorLimit(st, deps, nowMin, width) {
   return Number.isFinite(lim) ? lim : null;
 }
 
+// LOCK-AND-STOP (deps.lockStopFloor, $; 2026-11-18, simulate-only v9ls — backtest parity: runDay5m lockStopCheck).
+// LATCHED: the first time the book exists and the governor's floor (govFloor: the booked book + every open that can
+// still fill) is >= lockStopFloor at an open decision, st.lockStop records when and at what floor, and from then on
+// every OPEN path is refused for the rest of the day — signal opens, trend-floor opens, re-strike re-places, natural
+// REV opens (processCandleClose 'open-skip-lock-stop') and reopen-after-cover ('reopen-skip' reason 'lock-stop').
+// Covers, give-ups, floor raises / offsets / wings / flies and the jump guard keep running: they manage what is held.
+// The latch lives on st (the persisted record state), so a restart mid-day keeps it. Unset = never evaluated.
+// Returns the latch ({ at, atMin, floor }) or null.
+function lockStopLatch(st, deps, decisions) {
+  if (!deps || deps.lockStopFloor == null || !st || !Number.isFinite(+deps.lockStopFloor)) return null;
+  if (st.lockStop) return st.lockStop;
+  const broker = deps.fillSource === 'broker';
+  const ps = st.positions || [];
+  if (!ps.some((p) => p && (p.filled !== false || workingOpen(p, broker)))) return null;   // no book yet: an empty book's floor is 0
+  const f = govFloor(st, deps);
+  if (!(f >= +deps.lockStopFloor)) return null;
+  st.lockStop = { at: deps.nowMs != null ? deps.nowMs : Date.now(), atMin: etMinNow(deps), floor: round2(f), threshold: +deps.lockStopFloor };
+  if (decisions) decisions.push({ action: 'lock-stop', floor: st.lockStop.floor, threshold: st.lockStop.threshold, atMin: st.lockStop.atMin,
+    note: 'book floor reached the lock-and-stop threshold: no new opens for the rest of the day; existing positions are still worked' });
+  return st.lockStop;
+}
+
 function ratchetLimit(st, deps, nowMin) {
   if (!deps || deps.floorRatchet !== true) return null;
   const peak = st.peakFloor;
@@ -2471,10 +2493,15 @@ async function processCandleClose(record, candle, priorCandle, deps) {
   // refused for the working open is never also counted as a cap refusal. Every other run keeps the order below.
   const opensOnlyBusy = !!(openSide && cfg.opensOnly && st.pendingOpenId
     && st.positions.some((p) => p.id === st.pendingOpenId && !p.filled));
+  // LOCK-AND-STOP: read at EVERY candle close, signal or not (runDay5m reads it at every decision bar).
+  const lockStop = lockStopLatch(st, deps, decisions);
   if (openSide && deps.blockNewOpens) {
     decisions.push({ action: 'open-skip-control', side: openSide,
       restrict: deps.controlRestrict || 'no-open', mode: deps.controlMode || null,
       note: 'strategy-control is blocking new opens; existing positions are still being worked' });
+  } else if (openSide && lockStop) {
+    decisions.push({ action: 'open-skip-lock-stop', side: openSide, lockedAt: lockStop.at, lockedAtMin: lockStop.atMin,
+      lockedFloor: lockStop.floor, threshold: lockStop.threshold });
   } else if (opensOnlyBusy) {
     const prior = st.positions.find((p) => p.id === st.pendingOpenId);
     decisions.push({ action: 'open-skip-pending', side: openSide, workingId: prior.id, workingSide: prior.side,
@@ -3421,6 +3448,8 @@ async function reopenAfterCover(st, cfg, deps, decisions) {
   // Every open gate: governor, late floor, ratchet, cap.
   const ex = { filled: true, legs: res.legs, limit, quantity: cfg.quantity, covered: false };
   const nowMin = etMinNow(deps);
+  const ls = lockStopLatch(st, deps, decisions);
+  if (ls) return done('lock-stop', { lockedAtMin: ls.atMin, lockedFloor: ls.floor });
   if (govOn(deps) && -govFloor(st, deps, ex) > deps.lossMax) return done('governor', { projectedFloor: round2(govFloor(st, deps, ex)) });
   const late = lateFloorLimit(st, deps, nowMin, lateW);
   if (late != null && govFloor(st, deps, ex) < late) return done('late-day floor');
@@ -5088,6 +5117,7 @@ module.exports = {
   attachLedger,           // the leg ledger on deps — every order-placing path, candle close and worker
   placeContinuousCovers,   // continuous cover placement — the candle close AND the sub-bar worker (on fill)
   lateFloorLimit,                // LATE-DAY FLOOR GUARD
+  lockStopLatch,                 // LOCK-AND-STOP (v9ls)
   ratchetLimit, noteFloorPeak,   // FLOOR RATCHET — exported so the suite can drive them directly
   markFill,                      // FILL TEST — exported so its DIRECTION (debit vs credit) can be tested
   structureBounds, simDwell, quoteAgeCheck,   // SIM FILL REALISM part 2 (2026-10-17) — exported for their tests

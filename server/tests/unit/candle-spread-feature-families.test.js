@@ -24,7 +24,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } 
   const V = cs.VARIANTS, by = new Map(V.map((v) => [v.variant, v]));
   const parents = V.filter((v) => /^v9-/.test(v.variant));
   ok(parents.length === 8, `v9 has 8 roster variants (${parents.length})`);
-  const flags = { sg: { stackGate: 'nqNotAgainst' }, ob: { openTrendBlock: 'A' } };
+  const flags = { sg: { stackGate: 'nqNotAgainst' }, ob: { openTrendBlock: 'A' }, ls: { lockStopFloor: 0 } };
   for (const [tag, f] of Object.entries(flags)) {
     const kids = V.filter((v) => v.variant.startsWith(`v9${tag}-`));
     ok(kids.length === parents.length, `v9${tag} copies every v9 variant (${kids.length})`);
@@ -72,6 +72,11 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } 
   ok(d && d.family === 'v9sg' && d.width === 20 && /stack gate/.test(d.what), 'family-about describes v9sg-20-cATM');
   ok(FA.describeVariant('v9ob-10-unc') && FA.describeVariant('v9ob-10-unc').family === 'v9ob', 'family-about describes v9ob-10-unc');
   ok(ST.traceFor('v9sg-10') === ST.traceFor('v9-10') && ST.traceFor('v9ob-40') === ST.traceFor('v9-10'), 'signal trace: v9sg/v9ob trace as v9');
+  ok(ST.traceFor('v9ls-20') === ST.traceFor('v9-10'), 'signal trace: v9ls traces as v9');
+  const dls = FA.describeVariant('v9ls-40-cATM');
+  ok(dls && dls.family === 'v9ls' && /lock-and-stop/.test(dls.name), 'family-about describes v9ls-40-cATM');
+  ok(cs.listVariants().findIndex((x) => x.variant === 'v9ls-10') > cs.listVariants().findIndex((x) => x.variant === 'v9-40-cATM')
+    && cs.listVariants().findIndex((x) => x.variant === 'v9ls-40-cATM') < cs.listVariants().findIndex((x) => x.variant === 'v12-10'), 'listVariants sorts v9ls after v9, before v12');
   const roster = new Set(['v9-10', 'v9sg-10']);
   const a = alias.canonicalFor({ variant: 'v9sg-10-paper', spreadWidth: 10 }, roster);
   ok(a && a.variant === 'v9sg-10', `a v9sg alias stays in v9sg (${a && a.variant})`);

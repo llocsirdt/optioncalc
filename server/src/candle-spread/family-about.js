@@ -36,6 +36,10 @@ const FAMILY = {
   v9ob: { name: 'v9 + open block', what: 'v9 that never opens against the trend.',
     open: 'v9\'s, except an open against trend A (15m structural trend agreeing with the last completed hourly candle) is dropped.',
     cover: 'v9\'s (a dropped open\'s cover side still acts).' },
+  v9ls: { name: 'v9 + lock-and-stop', what: 'v9 that stops opening for the day once the book floor reaches $0.',
+    open: 'v9\'s, until the first time the book floor (working opens counted as filled) is >= $0; from then on no new opens '
+      + 'of any kind for the rest of the day (signal, trend-floor, re-strike, reopen-after-cover).',
+    cover: 'v9\'s — covers, give-ups and floor raises keep working the positions already held.' },
   // NATURAL COVER (2026-10-17 backtest ef8b80c; live SIMULATE-ONLY 2026-10-23). v6 with the book protected by OPENS
   // instead of per-position covers; every rule in natural-cover.js (shared by the live trader and the backtest).
   v12: { name: 'natural cover', what: 'v6 opens, no per-position covers: the book is protected by reversal-opens (REVs) at the '

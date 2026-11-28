@@ -115,6 +115,10 @@ function optsFor(v, env) {
   if (v.stallCoverPts != null) o.stallCoverPts = v.stallCoverPts;
   if (v.minLockCurve != null) o.minLockCurve = v.minLockCurve;          // backtest study: minLock by time of day
   for (const k of ['lateFloorAfterMin', 'lateFloorGiveW', 'lateFloorKeepLocked']) if (v[k] != null) o[k] = v[k];   // late-day floor guard (live: trader.lateFloorLimit)
+  // LOCK-AND-STOP (2026-11-18; live: trader.lockStopLatch, on the simulate-only v9ls). A sweep may set it fleet-wide
+  // through env (build-backtest-baselines --lockStopFloor N --tag ...); a roster value wins.
+  if (v.lockStopFloor != null) o.lockStopFloor = v.lockStopFloor;
+  else if (env && env.lockStopFloor != null) o.lockStopFloor = env.lockStopFloor;
   // COVER LADDER: walk a resting cover's price up in steps as it goes stale, instead of leaving it parked
   // at the original target. Shipped live 2026-09-10 in the same batch as give-up, and likewise absent from
   // the 2026-09-09 CSV — the contract guard caught it on the first regeneration after the fact.

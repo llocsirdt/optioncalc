@@ -85,7 +85,8 @@ const optsFor = (v) => buildOpts(v, { intradayIV: INTRADAY_IV, hasPx: HAS_PX, no
   where: 'build-backtest-baselines optsFor', ...OPEN_FILL_ENV,
   ...(typeof ORDER_SLIP !== 'undefined' && ORDER_SLIP != null ? { orderSlipTicks: ORDER_SLIP } : {}),
   ...(typeof GIVEUP_TRAIL !== 'undefined' && GIVEUP_TRAIL > 0 ? { giveUpTrail: GIVEUP_TRAIL } : {}),
-  ...(typeof COVER_CLOSES !== 'undefined' && COVER_CLOSES > 0 ? { coverFillCloses: COVER_CLOSES } : {}) });
+  ...(typeof COVER_CLOSES !== 'undefined' && COVER_CLOSES > 0 ? { coverFillCloses: COVER_CLOSES } : {}),
+  ...(typeof LOCK_STOP !== 'undefined' && LOCK_STOP != null ? { lockStopFloor: LOCK_STOP } : {}) });
 
 const wrap = (v) => (A, p, ctx) => v.signalFn(A, p, { ...ctx, cfg: v.signalCfg || {} });
 
@@ -178,6 +179,14 @@ const cci = process.argv.indexOf('--coverFillCloses');
 const COVER_CLOSES = cci >= 0 ? Number(process.argv[cci + 1]) : null;
 if (cci >= 0 && !(COVER_CLOSES >= 1 && TAG)) {
   console.error('--coverFillCloses needs N >= 1 AND --tag <name> (a sweep arm must not overwrite the baseline)');
+  process.exit(1);
+}
+// --lockStopFloor N — LOCK-AND-STOP ($ book floor; 2026-11-18) fleet-wide: once the floor first reaches N, no new opens
+// for the rest of the day. A sweep arm, never the baseline: requires --tag. A roster value (v9ls) wins over it.
+const lsi = process.argv.indexOf('--lockStopFloor');
+const LOCK_STOP = lsi >= 0 ? Number(process.argv[lsi + 1]) : null;
+if (lsi >= 0 && !(Number.isFinite(LOCK_STOP) && TAG)) {
+  console.error('--lockStopFloor needs a $ number AND --tag <name> (a sweep arm must not overwrite the baseline)');
   process.exit(1);
 }
 const osi = process.argv.indexOf('--orderSlipTicks');
@@ -294,7 +303,16 @@ function computeVariant(run) {
     offsetSpent: results.reduce((a, r) => a + r.governor.offsetSpent, 0),
     opensBlocked: results.reduce((a, r) => a + r.governor.blocked, 0),
   } : null;
-  return { label: run.variantLabel, daily, dates: days.map(d => d.date), ...s, avgBestCase, avgWorstCase, lockedPct, lockedDays, tradedDays: traded.length, avgEndFloor, avgTerminalPotential, avgTradesPerDay, avgPeakCapital, avgDeployedCapital, maxDD7, maxDD30, widthNorm, profitScore, riskScore, efficiency, returnOnCapital, governor: gov, wings: wingAgg };
+  // LOCK-AND-STOP telemetry (only when the flag ran: an arm, or the v9ls roster copies) — latched days, the average
+  // ET minute it latched, opens + reopens refused per day.
+  const lsRes = results.filter(r => r.lockStop);
+  const lockStop = lsRes.length ? {
+    threshold: lsRes[0].lockStop.threshold,
+    latchedDays: lsRes.filter(r => r.lockStop.latchedAt != null).length,
+    avgLatchMin: lsRes.some(r => r.lockStop.latchedAt != null) ? mean2(lsRes.filter(r => r.lockStop.latchedAt != null).map(r => r.lockStop.latchedAt)) : null,
+    opensBlockedPerDay: mean2(lsRes.map(r => r.lockStop.opensBlocked + r.lockStop.reopensBlocked)),
+  } : undefined;
+  return { label: run.variantLabel, daily, dates: days.map(d => d.date), ...s, lockStop, avgBestCase, avgWorstCase, lockedPct, lockedDays, tradedDays: traded.length, avgEndFloor, avgTerminalPotential, avgTradesPerDay, avgPeakCapital, avgDeployedCapital, maxDD7, maxDD30, widthNorm, profitScore, riskScore, efficiency, returnOnCapital, governor: gov, wings: wingAgg };
 }
 
 function printRow(run, v) {
@@ -316,6 +334,11 @@ if (SLICE != null) {
 }
 
 assertSlipArmed();
+if (LOCK_STOP != null) {   // PROVE THE ARM IS ARMED (see assertSlipArmed): a dropped flag would make every arm the control
+  const probe = optsFor(RUNS.find((r) => r.lockStopFloor == null) || RUNS[0]);
+  if (probe.lockStopFloor !== LOCK_STOP) { console.error(`--lockStopFloor ${LOCK_STOP} did not reach optsFor (got ${probe.lockStopFloor}). Exiting 2.`); process.exit(2); }
+  console.log(`  ARM CHECK: lock-and-stop at book floor >= ${usd(LOCK_STOP)} reaches the engine options`);
+}
 if (SUB_FILL !== 'none' && optsFor(RUNS[0]).subBarFill !== SUB_FILL) throw new Error(`sub-bar fill '${SUB_FILL}' did not reach the engine options — refusing to build mislabelled baselines`);
 console.log(`  sub-bar cover fill: ${SUB_FILL}${SUB_FILL === '1m' ? ` — 1m candles on ${SUB1M_DAYS} days, bar path elsewhere` : ''}`);
 console.log(`  pricing: ${HAS_PX ? 'cash NDX (px series) — signals off /NQ' : 'the signal series itself (single-instrument dataset)'}`);
@@ -429,6 +452,12 @@ function writeSummaryCsv(file) {
   row('WING conversions', s2 => s2.wings ? s2.wings.count : '');
   row('WING spend $', s2 => s2.wings ? Math.round(s2.wings.spent) : '');
   row('WING days active', s2 => s2.wings ? s2.wings.days : '');
+  if (names.some(n => S[n].lockStop)) {   // lock-and-stop rows only when the flag ran (keeps a control CSV unchanged)
+    row('LOCKSTOP threshold $', s2 => s2.lockStop ? s2.lockStop.threshold : '');
+    row('LOCKSTOP days latched', s2 => s2.lockStop ? s2.lockStop.latchedDays : '');
+    row('LOCKSTOP avg latch ET min', s2 => s2.lockStop && s2.lockStop.avgLatchMin != null ? s2.lockStop.avgLatchMin : '');
+    row('LOCKSTOP opens refused/day', s2 => s2.lockStop ? s2.lockStop.opensBlockedPerDay : '');
+  }
   lines.push('');
   lines.push(['DATE', ...names].join(','));
   const dates = out.variants[names[0]].dates;
