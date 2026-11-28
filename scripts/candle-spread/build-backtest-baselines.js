@@ -84,7 +84,8 @@ const { optsFor: buildOpts } = require('../../server/src/candle-spread/backtest/
 const optsFor = (v) => buildOpts(v, { intradayIV: INTRADAY_IV, hasPx: HAS_PX, noWings: NO_WINGS,
   where: 'build-backtest-baselines optsFor', ...OPEN_FILL_ENV,
   ...(typeof ORDER_SLIP !== 'undefined' && ORDER_SLIP != null ? { orderSlipTicks: ORDER_SLIP } : {}),
-  ...(typeof GIVEUP_TRAIL !== 'undefined' && GIVEUP_TRAIL > 0 ? { giveUpTrail: GIVEUP_TRAIL } : {}) });
+  ...(typeof GIVEUP_TRAIL !== 'undefined' && GIVEUP_TRAIL > 0 ? { giveUpTrail: GIVEUP_TRAIL } : {}),
+  ...(typeof COVER_CLOSES !== 'undefined' && COVER_CLOSES > 0 ? { coverFillCloses: COVER_CLOSES } : {}) });
 
 const wrap = (v) => (A, p, ctx) => v.signalFn(A, p, { ...ctx, cfg: v.signalCfg || {} });
 
@@ -170,6 +171,13 @@ const gti = process.argv.indexOf('--giveUpTrail');
 const GIVEUP_TRAIL = gti >= 0 ? Number(process.argv[gti + 1]) : null;
 if (gti >= 0 && !(GIVEUP_TRAIL > 0 && TAG)) {
   console.error('--giveUpTrail needs a positive fraction of W AND --tag <name> (a sweep arm must not overwrite the baseline)');
+  process.exit(1);
+}
+// --coverFillCloses N — the 1m-close cover dwell experiment, fleet-wide. A sweep arm: requires --tag.
+const cci = process.argv.indexOf('--coverFillCloses');
+const COVER_CLOSES = cci >= 0 ? Number(process.argv[cci + 1]) : null;
+if (cci >= 0 && !(COVER_CLOSES >= 1 && TAG)) {
+  console.error('--coverFillCloses needs N >= 1 AND --tag <name> (a sweep arm must not overwrite the baseline)');
   process.exit(1);
 }
 const osi = process.argv.indexOf('--orderSlipTicks');

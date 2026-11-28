@@ -377,6 +377,8 @@ function runDay5m(bars, signalFn, opts = {}) {
   // the bar-close point — a pessimistic bound (see FILL MODEL below), NOT a live match: the LIVE engine
   // (trader.resolveRestingCovers) tests the real chain mark at the candle close AND on every ~30 s sub-bar pass.
   const coverAtClose = opts.coverFillAtClose === true;
+  const coverCloses = opts.coverFillCloses > 0 ? Math.floor(opts.coverFillCloses) : 0;   // see 1m-CLOSE DWELL
+  let coverClosesRefused = 0;   // bar tests the extreme would have filled and the close dwell did not
 
   // ══ DAY-LOSS GOVERNOR (opts.lossTarget / opts.lossMax) ═══════════════════════════════════════════
   // WHAT IT FIXES: riskCap/softCap/hardCap all gate on `uncoveredRisk()` = Σ uncovered OPEN DEBIT — an
@@ -1288,11 +1290,13 @@ function runDay5m(bars, signalFn, opts = {}) {
       const _newCover = pos.pendingCover.placedMs === nowEpoch;
       if (_newCover && opts.coverNextBar) continue;
       let subExt = null;   // sub-bar model: the extreme reachable AFTER this cover existed (null = whole bar)
+      let subRest = null;  // ...and the 1m candles it came from (opts.coverFillCloses tests their closes)
       if (subMode && _newCover) {
         const fa = pos._fillAt;
         if (pos.openEpoch === nowEpoch && fa && fa.mode === '1m') {
           const rest = bars[i].sub1m.slice(fa.k + 1);
           if (!rest.length) continue;
+          subRest = rest;
           subExt = pos.side === 'bull' ? Math.max(...rest.map((m) => m.high)) : Math.min(...rest.map((m) => m.low));
         } else if (pos.openEpoch === nowEpoch && fa) {
           const rest = pathPts(bars[i]).slice(fa.k + 1);
@@ -1534,7 +1538,24 @@ function runDay5m(bars, signalFn, opts = {}) {
         fillAt = Math.max(resting, workingTarget);
         pc._resting = workingTarget;
       }
-      const _fills = legsMark(pc.legs, coverAtClose ? S : ext, tau, iv) <= fillAt - thruCover + 1e-9;
+      // 1m-CLOSE DWELL (opts.coverFillCloses = N; experiment 2026-11-28, default OFF). Live fills a cover only when the
+      // REAL mid is a tick through the limit on 2 consecutive ~30 s looks (simCoverFillMinLooks 2, coverFillThroughTicks
+      // 1). The extreme test above books a cover the moment the model mark touches the limit at the bar's high/low,
+      // even when no 1m close got there (30 of 129 directional covers on 11-13/17). On, the cover fills only if N
+      // CONSECUTIVE 1m closes in the part of the bar it can see price it at or through fillAt - thru. A bar without
+      // 1m candles keeps the extreme test (only 56 of the 978 combined days have 1m: a close fallback there would be
+      // the coverFillAtClose bound, not this rule). coverFillAtClose still wins when set.
+      let _fills;
+      const _seen1m = coverCloses > 0 && !coverAtClose ? (subRest || (bars[i].sub1m && bars[i].sub1m.length ? bars[i].sub1m : null)) : null;
+      if (_seen1m) {
+        const closes = _seen1m.map((m) => m.close);
+        let run = 0; _fills = false;
+        for (const c of closes) {
+          run = legsMark(pc.legs, c, tau, iv) <= fillAt - thruCover + 1e-9 ? run + 1 : 0;
+          if (run >= Math.min(coverCloses, closes.length)) { _fills = true; break; }
+        }
+        if (!_fills && legsMark(pc.legs, ext, tau, iv) <= fillAt - thruCover + 1e-9) coverClosesRefused++;
+      } else _fills = legsMark(pc.legs, coverAtClose ? S : ext, tau, iv) <= fillAt - thruCover + 1e-9;
       // RANGE RE-STRIKE (opts.coverRange*): no fill this bar, so at the close re-rest the cover on whichever candidate
       // strike is now closest to filling at its own price (the same tent-equivalent ladder price + k x premium).
       if (!_fills && stepOn && !giveUp && !decayed && _kc > stepTo
@@ -2415,6 +2436,7 @@ function runDay5m(bars, signalFn, opts = {}) {
       paidUp: Math.round(openPaidUp * 100 * QTY) } : undefined,
     reopen: reopenOn ? reo : undefined,
     giveUpTrail: opts.giveUpTrail > 0 ? { trail: opts.giveUpTrail, lowers: guTrailLowers } : undefined,
+    coverFillCloses: coverCloses > 0 ? { closes: coverCloses, refused: coverClosesRefused } : undefined,
     // LOCK TELEMETRY: did the day ever reach a guaranteed profit, and what would freezing there have paid?
     // frozenTerminal evaluates the book AS IT STOOD at that moment against the day's ACTUAL settle, so it
     // is directly comparable to `terminal` (what continuing to trade produced).

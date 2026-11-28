@@ -147,6 +147,8 @@ function optsFor(v, env) {
   }
   // TRAILING GIVE-UP experiment (backtest-only, default off): a sweep sets it fleet-wide through env.
   if (env && env.giveUpTrail > 0) o.giveUpTrail = env.giveUpTrail;
+  // 1m-CLOSE COVER DWELL experiment (backtest-only, default off): a sweep sets it fleet-wide through env.
+  if (env && env.coverFillCloses > 0) o.coverFillCloses = env.coverFillCloses;
   // A floor raise is a resting order everywhere a backtest models the live roster (no live analogue knob:
   // live hedges always rest). env.floorRaiseResting === false reproduces the instant-fill model.
   if (v.floorRaise) o.floorRaiseResting = !(env && env.floorRaiseResting === false);

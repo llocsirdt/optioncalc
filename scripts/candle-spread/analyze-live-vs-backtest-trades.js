@@ -44,6 +44,8 @@ const DATES = (arg('--date', '2026-11-13') || '').split(',').filter(Boolean);
 const VARIANTS = (arg('--variants', 'v7-10,v6-20,v9-20,v9-40') || '').split(',').filter(Boolean);
 const TOL = Number(arg('--tol', 10)) * 60000;
 const MD = arg('--md'), JSON_OUT = arg('--json');
+// --coverFillCloses N: run the backtest side with the 1m-close cover dwell experiment (runDay5m opts.coverFillCloses).
+const COVER_CLOSES = Number(arg('--coverFillCloses', 0)) || 0;
 const ARCH = path.join(ROOT, 'candle-spread-archive');
 const RAW = path.join(ROOT, 'signal-lab-data', 'raw-1m');
 const BT = path.join(ROOT, 'server/src/candle-spread/backtest');
@@ -161,7 +163,7 @@ function analyze(date, variant, day, run, rec) {
     };
   });
   // BACKTEST
-  const o = E.optsFor(run, { intradayIV: true, hasPx: true, where: 'analyze-live-vs-backtest-trades', openFillModel: 'ladder', subBarFill: '1m' });
+  const o = E.optsFor(run, { intradayIV: true, hasPx: true, where: 'analyze-live-vs-backtest-trades', openFillModel: 'ladder', subBarFill: '1m', ...(COVER_CLOSES > 0 ? { coverFillCloses: COVER_CLOSES } : {}) });
   o.recordReplay = true;
   const fn = (A, p, ctx) => run.signalFn(A, p, { ...ctx, cfg: run.signalCfg || {} });
   // STAMPING (bookkeeping only): floor-raise / offset hedges carry no openEpoch in the engine's replay record. The
@@ -198,7 +200,7 @@ function analyze(date, variant, day, run, rec) {
     b.coverMinClose = mc; b.extOnly = mc != null && mc > b.cover + 1e-9;
   }
   // sensitivity: the same day with covers tested at the bar CLOSE only (the engine's own pessimistic bound)
-  const o2 = E.optsFor(run, { intradayIV: true, hasPx: true, where: 'analyze-live-vs-backtest-trades', openFillModel: 'ladder', subBarFill: '1m' });
+  const o2 = E.optsFor(run, { intradayIV: true, hasPx: true, where: 'analyze-live-vs-backtest-trades', openFillModel: 'ladder', subBarFill: '1m', ...(COVER_CLOSES > 0 ? { coverFillCloses: COVER_CLOSES } : {}) });
   o2.coverFillAtClose = true;
   const btAtClose = E.runDay5m(day.bars, fn, o2).terminal;
   // backtest uncovered: was its cover price ever reached by the MODEL (1m extremes, from placement to 15:55)?
