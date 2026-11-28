@@ -144,6 +144,13 @@ const fresh = () => ({ positions: JSON.parse(JSON.stringify(fx.book)), realizedP
     const userFly = [L('long', 'P', 31060), L('short', 'P', 31080), L('short', 'P', 31080), L('long', 'P', 31100)];
     ok([8, 15, 25].every((sg) => FR.structureQuoteSane(userFly, 2.93, 31076, { sigmaPts: sg }).ok), 'the 10-05 fly at $2.93 passes at any vol');
     ok(!FR.structureQuoteSane([L('long', 'C', 31000), L('short', 'C', 31010)], 10.5, 31100, {}).ok, 'a 10-wide priced above $10 is refused');
+    // 2026-11-28: naked long legs are open-ended (or, for a put, capped at its value at 0), not "pays 1 point".
+    ok(FR.structureQuoteSane([L('long', 'C', 26880)], 3.20, 26810, { sigmaPts: 20 }).ok, 'the 11-17 v6-20 naked +26880C @3.20 (spot 26810) passes');
+    ok(FR.structureQuoteSane([L('long', 'C', 26910)], 1.99, 26891, { sigmaPts: 30 }).ok, 'the 11-17 v9-40 naked +26910C @1.99 (spot 26891) passes (honest-sigma EV floor)');
+    ok(FR.structureQuoteSane([L('long', 'P', 27930)], 42.4, 27950, { sigmaPts: 25 }).ok, 'the 11-13 naked +27930P @42.4 (logged as "can pay 1") passes');
+    ok(!FR.structureQuoteSane([L('long', 'P', 100)], 150, 27000, {}).ok, 'a long put is still capped at its value at 0');
+    ok(!FR.structureQuoteSane([L('long', 'C', 26900)], 0.10, 26895, { sigmaPts: 25 }).ok, 'a near-the-money naked call quoted at $0.10 is still a bad quote');
+    ok(FR.structureQuoteSane([L('long', 'C', 31000), L('long', 'C', 31010)], 30, 31020, { sigmaPts: 20 }).ok, 'two long calls are open-ended too');
   }
 
   // ── live settings win over the sealed record (mid-session rollout and kill switch) ──────────────

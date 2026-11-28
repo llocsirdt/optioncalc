@@ -114,12 +114,24 @@ function capAwareRatio({ minRatio, floorMin, gNow, lossMax, width, nearCapFrac, 
 // deliberately WIDE normal around spot (sigma = max(2 x the expected-move sigma, 40 pts)): wide on purpose, so a
 // peaked fly is not over-valued (the user's 10-05 fly at \$2.93 passes) while a wide plateau priced at a fraction
 // of its value is caught. Refused: mid above the most it can pay, or below minFrac x that expected payoff.
+// OPEN-ENDED STRUCTURES (2026-11-28 fix). A payoff is piecewise linear, so its maximum is at a strike, at 0, or
+// it is unbounded above the top strike (net long calls). The old check sampled spot, the strikes and ONE point past
+// the outer strikes, so a naked long call "could ever pay" 1 point and every OTM naked raise/wing above ~$0.05 was
+// refused (51k refusals 11-13..11-25; the 11-17 +26880C/+26910C the backtest bought settled +$20.8k). Now:
+//   - unbounded above -> no max-pay cap; long puts are capped exactly at their value at 0;
+//   - the expected-payoff floor uses the HONEST sigma for an open-ended shape. The wide sigma exists so a peaked fly
+//     is not over-valued; on a convex naked leg it does the opposite (26910C at $1.99, spot 26891: wide EV 8.22 ->
+//     refused; honest sigma 30 -> EV 4.79, passes).
 function structureQuoteSane(legs, mid, spot, { sigmaPts, minFrac = 0.35 } = {}) {
   if (!(mid > 0) || !(spot > 0)) return { ok: true };
   const ks = legs.map((l) => l.strike);
-  const maxPay = Math.max(...[spot, ...ks, Math.min(...ks) - 1, Math.max(...ks) + 1].map((x) => payoff(legs, x, 1))) / 100;
-  if (mid > maxPay + 0.05) return { ok: false, reason: `mid ${mid} above the most it can ever pay (${maxPay})` };
-  const sd = Math.max(2 * (sigmaPts > 0 ? sigmaPts : 20), 40);
+  const top = Math.max(...ks);
+  const openEnded = payoff(legs, top + 1000, 1) > payoff(legs, top, 1) + 1e-9;
+  if (!openEnded) {
+    const maxPay = Math.max(...[0, spot, ...ks].map((x) => payoff(legs, x, 1))) / 100;
+    if (mid > maxPay + 0.05) return { ok: false, reason: `mid ${mid} above the most it can ever pay (${maxPay})` };
+  }
+  const sd = openEnded ? (sigmaPts > 0 ? sigmaPts : 20) : Math.max(2 * (sigmaPts > 0 ? sigmaPts : 20), 40);
   let w = 0, ev = 0;
   for (let x = spot - 4 * sd; x <= spot + 4 * sd; x += 2.5) {
     const z = (x - spot) / sd, p = Math.exp(-0.5 * z * z);
