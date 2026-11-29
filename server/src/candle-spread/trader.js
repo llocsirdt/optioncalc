@@ -1559,7 +1559,11 @@ function raiseTrendRatio(st, cfg, sig) {
     againstMin: cfg.floorRaiseMinRatioAgainst, againstFar: cfg.floorRaiseMinRatioFarAgainst };
 }
 
-async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
+// opts.recheck = a WORKING raise (2026-11-29, user: "expire on staleness, with a 30 min backstop"): score ONLY that
+// structure, at its CURRENT price, against the CURRENT book with every gate the planner uses, and return
+// { stillWanted, why } — nothing is placed and no counter or clock moves. See recheckWorkingRaises.
+async function raiseFloor(st, cfg, deps, decisions, candleTime, sig, opts = {}) {
+  const recheck = opts.recheck || null;
   // LIVE SETTINGS, NOT THE SEALED RECORD (2026-10-07). A record's config is frozen at its first event, so
   // a floor-raise rollout deployed mid-session did nothing until the next day, and the
   // CANDLE_SPREAD_FLOOR_RAISE kill switch could not stop a session under way. Like deps.lossMax, the
@@ -1568,10 +1572,10 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
   if (cfg.floorRaise !== true) return 0;
   const spot = deps.underlying;
   const A = deps.A;
-  if (!(spot > 0) || !A || !A['15m'] || !st.positions.length) return 0;
+  if (!(spot > 0) || !A || !A['15m'] || !st.positions.length) return recheck ? { stillWanted: true, why: 'no data to judge' } : 0;
   const nowMs = deps.nowMs != null ? deps.nowMs : (st.lastCandleEpoch || Date.now());
   const everyMs = (cfg.floorRaiseEveryMin != null ? cfg.floorRaiseEveryMin : 15) * 60000;
-  if (st.raiseLastEpoch != null && nowMs - st.raiseLastEpoch < everyMs) return 0;
+  if (!recheck && st.raiseLastEpoch != null && nowMs - st.raiseLastEpoch < everyMs) return 0;
   st.raiseCount = st.raiseCount || 0; st.raiseSpent = st.raiseSpent || 0;
   const maxPerDay = cfg.floorRaiseMaxPerDay != null ? cfg.floorRaiseMaxPerDay : 8;
   const pend = pendingHedges(st, 'raise', cfg.quantity);
@@ -1579,8 +1583,10 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
   // ONE WORKING REPAIR AT A TIME: a working raise-stage wing holds the slot too, or the next pass would plan
   // against a book that does not yet include it (the double-buy the fold exists to remove).
   const pendWing = cfg.floorRaiseWings === true ? pendingHedges(st, 'wing', cfg.quantity).n : 0;
-  if (pend.n > 0 || pendWing > 0 || st.raiseCount >= maxPerDay) return 0;
-  st.raiseLastEpoch = nowMs;
+  if (!recheck) {
+    if (pend.n > 0 || pendWing > 0 || st.raiseCount >= maxPerDay) return 0;
+    st.raiseLastEpoch = nowMs;
+  }
 
   // SAME expected-move band as wings and flies: 15m Bollinger width -> IV (intraday term structure) -> spot*iv*sqrt(tau).
   const nowMin = etMinutesOf(candleTime);
@@ -1589,11 +1595,16 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
   const b = A['15m'];
   const iv = bs.ivFromRelBandWidth((b.bbupper - b.bblower) / b.close) * ivMult;
   const band = spot * iv * Math.sqrt(tau) * (cfg.floorRaiseSigmas != null ? cfg.floorRaiseSigmas : 2);
-  if (!(band > 0) || !(tau > 0)) return 0;
+  if (!(band > 0) || !(tau > 0)) return recheck ? { stillWanted: true, why: 'no band to judge' } : 0;
 
   const incr = cfg.strikeIncrement || 10;
   const qty = cfg.quantity || 1;
-  const book = st.positions.filter((p) => p.filled !== false);
+  // Recheck sees the book the planner saw: the OTHER working raises count as bought at their limit (a pass that places
+  // two plans the second on a curve that already includes the first).
+  const book = st.positions.filter((p) => p.filled !== false).concat(recheck
+    ? st.positions.filter((p) => p !== recheck && p.filled === false && !p.expired && p.pendingHedge && p.pendingHedge.kind === 'raise' && p.pendingHedge.staleAt == null)
+      .map((p) => ({ ...p, filled: true, limit: p.pendingHedge.limit }))
+    : []);
   const bookStrikes = [];
   for (const p of book) { for (const l of p.legs || []) bookStrikes.push(l.strike); if (p.covered && p.coverLegs) for (const l of p.coverLegs) bookStrikes.push(l.strike); }
   const { xs, lo: bandLo, hi: bandHi } = FR.samplePoints(spot, band, incr, bookStrikes);
@@ -1601,7 +1612,7 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
   const peak = Math.max(...base.filter((v, j) => xs[j] >= bandLo && xs[j] <= bandHi));
   const budgetFrac = cfg.floorRaiseBudgetFrac;
   const budget = budgetFrac != null && Number.isFinite(budgetFrac) ? budgetFrac * peak - st.raiseSpent : Infinity;
-  if (!(budget > 0)) return 0;
+  if (!(budget > 0)) return recheck ? { stillWanted: false, why: 'no raise budget left' } : 0;
   const tick = cfg.tickIncrement || 0.05;
   const slip = (cfg.floorRaiseSlipTicks != null ? cfg.floorRaiseSlipTicks : 2) * tick;
   const quoted = new Map();   // legs-key -> { mid, ask } for the evidence on the placed one
@@ -1643,10 +1654,23 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
       ask += sgn > 0 ? q.ask : -q.bid;
     }
     if (!(mid > 0)) return null;
+    // VALIDATED MARK (user, 2026-11-29): the direct mid of a hedge is often well above what it would really sell for.
+    // The same-payoff structure built from the OTHER option type (FR.parityTwin: a far-OTM bull call spread vs the
+    // deep-ITM bear put spread at the same strikes, "width minus that mark") gives an independent fair value; the hedge
+    // is judged and worked at the LOWER of the two, never above the direct mid. Twin unquotable -> the direct mid.
+    const direct = mid;
+    const tw = FR.parityTwin(legs);
+    let parity = null;
+    if (tw) {
+      let tm = 0, okT = true;
+      for (const l of tw.legs) { const q = deps.getLeg(l.type, l.strike); if (!q || q.mid == null) { okT = false; break; } tm += (l.side === 'long' ? 1 : -1) * q.mid; }
+      if (okT) parity = round2(tm + tw.offset);
+    }
+    if (parity != null && parity > 0 && parity < mid) mid = parity;
     // A structure quoted far below what it pays at the current price is a stale/garbage quote, not a bargain.
     const sane = FR.structureQuoteSane(legs, round2(mid), spot, { sigmaPts: band / (cfg.floorRaiseSigmas != null ? cfg.floorRaiseSigmas : 2) });
     if (!sane.ok) { insaneQuotes.push({ legs: keyOf(legs), mid: round2(mid), reason: sane.reason }); return null; }
-    quoted.set(keyOf(legs), { mid: round2(mid), ask: round2(ask) });
+    quoted.set(keyOf(legs), { mid: round2(mid), ask: round2(ask), directMid: round2(direct), parityMid: parity });
     return { debit: tickUp(mid + slip, tick) };
   };
   // VALLEY BY VALLEY, up to floorRaiseMaxPerPass per pass (2, as the backtest): after each pick the book's
@@ -1663,15 +1687,22 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
     const capR = FR.capAwareRatio({ minRatio: cfg.floorRaiseMinRatio != null ? cfg.floorRaiseMinRatio : 2,
       floorMin: govOn(deps) && deps.lossMax != null ? -deps.lossMax : null, gNow, lossMax: govOn(deps) ? deps.lossMax : null,
       width: cfg.spreadWidth, nearCapFrac: cfg.floorRaiseNearCapFrac, nearCapRatio: cfg.floorRaiseNearCapRatio });
-    const { best, companion, blockedLocked, blockedFloor, blockedNoLift } = FR.pickBestMulti({ xs, base, cands: FR.candidatesFor(bandLo, bandHi, incr, xs, base), bandLo, bandHi,
-      price, qty, minRatio: capR.minRatio, budget: budget - spentNow, gNow,
+    // a raise that cannot be priced on THIS chain is not judged stale on it: one bad quote must not kill a working order
+    if (recheck && !price(recheck.legs)) return { stillWanted: true, why: 'unpriceable on this chain' };
+    const cands = recheck ? [{ kind: (recheck.pendingHedge && recheck.pendingHedge.tag) || 'raise', legs: recheck.legs }] : FR.candidatesFor(bandLo, bandHi, incr, xs, base);
+    const { best, companion, blockedLocked, blockedFloor, blockedNoLift } = FR.pickBestMulti({ xs, base, cands, bandLo, bandHi,
+      // KEEP-BAR, NOT BUY-BAR (recheck): the planner buys the structure that just clears its ratio (2:1 up to 6:1 with the
+      // trend / far scaling), so re-applying that bar a bar later killed ~64% of raises on small moves (backtest, 92
+      // days). A working raise is kept while it is still worth its cost to THIS book: ratio >= 1, distance / trend
+      // scaling off; the risk gates (cap, floorMin, locked profit, side guard) still apply in full.
+      price, qty, minRatio: recheck ? Math.min(1, capR.minRatio) : capR.minRatio, budget: budget - spentNow, gNow,
       objective: cfg.floorRaiseObjective || 'valley', spot,
-      minRatioFar: cfg.floorRaiseMinRatioFar, farSigmas: cfg.floorRaiseFarSigmas, liftMetric: cfg.floorRaiseLiftMetric,
+      minRatioFar: recheck ? null : cfg.floorRaiseMinRatioFar, farSigmas: cfg.floorRaiseFarSigmas, liftMetric: cfg.floorRaiseLiftMetric,
       floorMin: (() => { const ll = lateFloorLimit(st, deps, etMinutesOf(candleTime), cfg.spreadWidth); return ll == null ? capR.floorMin : capR.floorMin == null ? ll : Math.max(capR.floorMin, ll); })(),
       globalRatio: capR.globalRatio, lockedMustLift: cfg.floorRaiseLockedLift === true,
       sideGuard: raiseSideGuard(st, cfg, sig, spot, trendBlocked),
       // Near the cap the cap-aware ratio governs (floor first), so the trend sides apply only away from it.
-      trendRatio: capR.nearCap ? null : raiseTrendRatio(st, cfg, sig),
+      trendRatio: capR.nearCap || recheck ? null : raiseTrendRatio(st, cfg, sig),
       sigmaPts: band / (cfg.floorRaiseSigmas != null ? cfg.floorRaiseSigmas : 2),
       globalFloorWith: (legs, debit) => RC.bookFloor(bookNow, { legs, limit: debit, quantity: qty, covered: false }, 10),
       skip: (legs) => {
@@ -1682,6 +1713,12 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
         if (alt && !ledgerConflicts(alt.legs)) { ironAlt.set(keyOf(legs), alt); return false; }
         return true;
       } });
+    if (recheck) {
+      if (best) return { stillWanted: true };
+      const why = blockedLocked ? 'would push a locked profit below zero' : blockedNoLift ? 'no longer lifts the floor'
+        : blockedFloor ? 'would push the floor past the cap' : trendBlocked.n ? 'against the trend' : 'no longer clears the ratio on the current book';
+      return { stillWanted: false, why };
+    }
     if (blockedLocked) decisions.push({ action: 'raise-blocked-locked', count: blockedLocked, floorNow: round2(gNow),
       note: 'refused: would push a locked profit below zero' });
     if (blockedNoLift) decisions.push({ action: 'raise-blocked-no-lift', count: blockedNoLift, floorNow: round2(gNow),
@@ -1750,8 +1787,9 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
       const pos = { id: nextId('raise'), filled: false, side: 'raise', shortStrike: null, legs: h.legs, limit: startPx,
         markAtPlace: chk.mark, limitSent: startPx, orderId: (placed && placed.orderId) || null,
         pendingHedge: { ...simPlacedStamp(deps), sigmaPts: band / (cfg.floorRaiseSigmas != null ? cfg.floorRaiseSigmas : 2), limit: startPx, kind: 'raise', markAtPlace: chk.mark, tag: h.kind, orderId: (placed && placed.orderId) || null,
-          placedEpoch: nowMs, quotedMid: ev.mid, quotedAsk: ev.ask,
-          ...(walk ? { walkStart: startPx, ceiling, walkStepSec: walk.stepSec, walkStepDollars: walk.stepDollars } : {}),
+          placedEpoch: nowMs, quotedMid: ev.mid, quotedAsk: ev.ask, directMid: ev.directMid, parityMid: ev.parityMid,
+          ...(walk ? { walkStart: startPx, ceiling, walkStepSec: walk.stepSec, walkStepDollars: round2(walkStepFor(walk, startPx, ceiling, tick)) } : {}),
+          bookSig: bookSigOf(st),
           ...(alt ? { sentNet: 'CREDIT', sentLegs: alt.legs, sentOffset: alt.offset, sentLimit: sendPx } : {}) },
         ...(alt ? { sentNet: 'CREDIT', sentLegs: alt.legs, sentLimit: sendPx } : {}),
         openedAt: candleTime, openTime: candleTime, openEpoch: nowMs,
@@ -1783,11 +1821,22 @@ async function raiseFloor(st, cfg, deps, decisions, candleTime, sig) {
 // never past the ceiling the plan was approved at. 0.40 / $0.10 / 60 s (user 2026-10-14, was $0.05 / 20 s — "we can be
 // patient for hedges"): a $1.55 mid starts at $0.60 and reaches $1.55 in about 10 minutes, the hedge TTL; a dearer
 // raise expires below its mid and the next pass re-plans it.
+// 2026-11-29 (user): still start at 0.40 x the (now parity-VALIDATED) mark, but size the step so the walk REACHES that
+// mark within floorRaiseWalkReachMin (default 8 min, inside the user's 5-10): "if it's a hedge worth having we're willing
+// to walk to the mid to get it". The fixed $0.10 / 60 s step could not get a raise above ~$1.70 there before expiry.
 function walkCfg(cfg) {
   if (!cfg || cfg.floorRaiseWalk !== true) return null;
   return { startFrac: cfg.floorRaiseWalkStartFrac != null ? cfg.floorRaiseWalkStartFrac : 0.4,
     stepSec: cfg.floorRaiseWalkStepSec != null ? cfg.floorRaiseWalkStepSec : 60,
-    stepDollars: cfg.floorRaiseWalkStepDollars != null ? cfg.floorRaiseWalkStepDollars : 0.10 };
+    stepDollars: cfg.floorRaiseWalkStepDollars != null ? cfg.floorRaiseWalkStepDollars : 0.10,
+    reachMin: cfg.floorRaiseWalkReachMin != null ? cfg.floorRaiseWalkReachMin : 8 };
+}
+// The step that takes `start` to `ceiling` in reachMin minutes at one step per stepSec (never under one tick, never
+// under the configured minimum step).
+function walkStepFor(walk, start, ceiling, tick) {
+  const n = Math.max(1, Math.floor((walk.reachMin * 60) / walk.stepSec));
+  const t = tick || 0.05;
+  return Math.max(walk.stepDollars != null ? Math.min(walk.stepDollars, t) : t, Math.ceil(((ceiling - start) / n) / t - 1e-9) * t);
 }
 function roundToTick(x, tick) { const t = tick || 0.05; return Math.round(Math.round(x / t) * t * 100) / 100; }
 
@@ -2706,6 +2755,7 @@ async function processCandleClose(record, candle, priorCandle, deps) {
   // Book-level hedges work on the grid that is there this tick (hedgeCtx; the base objects on a normal grid).
   const { cfg: hcfg, deps: hdeps } = hedgeCtx(cfg, deps);
   await walkRaiseOrders(st, hdeps && hdeps.floorRaiseCfg ? { ...hcfg, ...hdeps.floorRaiseCfg } : hcfg, hdeps, decisions);
+  await recheckWorkingRaises(st, hdeps && hdeps.floorRaiseCfg ? { ...hcfg, ...hdeps.floorRaiseCfg } : hcfg, hdeps, decisions, candleTime, portedSig);
   resolvePendingHedges(st, hcfg, hdeps, decisions);
 
   // RISK-REDUCTION LADDER, cheapest removal first — mirrors the backtest's reduceRisk(), and runs AFTER
@@ -4206,13 +4256,51 @@ function pendingHedges(st, kind, qty) {
   return { n, spent };
 }
 
+// RECHECK EVERY WORKING RAISE AGAINST THE CURRENT BOOK (2026-11-29). A raise was chosen for the curve at one moment;
+// once an open or cover fills, or price moves the valley, it may no longer be worth buying. At each candle close
+// (deps.A is there) each working raise is re-scored by raiseFloor's own gates (recheck mode) at its current price;
+// one that no longer qualifies is marked stale and resolvePendingHedges retires it (expire on the mark path, a cancel
+// request under the broker). The 30-minute clock is only the backstop.
+// What the book IS, for "has it changed": every filled position and whether it is covered. An open, a cover or a hedge
+// filling changes it; price drift alone does not.
+function bookSigOf(st) {
+  return (st.positions || []).filter((p) => p && p.filled === true).map((p) => `${p.id}${p.covered ? 'c' : ''}`).join(',');
+}
+// ONLY WHEN THE BOOK CHANGED (user's rule): re-judging on every bar's price drift retired ~64% of raises on small moves
+// (backtest, 92 days) — the planner buys what just clears its bar. A raise is re-judged when an open, cover or hedge
+// has filled since it was placed (or last re-judged), with the keep-bar (ratio >= 1, risk gates in full).
+async function recheckWorkingRaises(st, cfg, deps, decisions, candleTime, sig) {
+  if (!cfg || cfg.floorRaise !== true || cfg.floorRaiseRecheck === false || !deps || !deps.A) return 0;
+  let n = 0;
+  const sigNow = bookSigOf(st);
+  for (const pos of st.positions || []) {
+    const ph = pos && pos.filled === false && !pos.expired && pos.pendingHedge;
+    if (!ph || ph.kind !== 'raise' || ph.staleAt != null || cancelUnderWay(st, ph.orderId, ph)) continue;
+    if (ph.bookSig != null && ph.bookSig === sigNow) continue;   // nothing filled since: the reason it was bought stands
+    ph.bookSig = sigNow;
+    const r = await raiseFloor(st, cfg, deps, decisions, candleTime, sig, { recheck: pos });
+    if (r && r.stillWanted === false) {
+      ph.staleAt = deps.nowMs != null ? deps.nowMs : Date.now(); ph.staleWhy = r.why;
+      decisions.push({ action: 'raise-stale', id: pos.id, legs: pos.legs, limit: ph.limit, why: r.why });
+      n++;
+    }
+  }
+  return n;
+}
 function resolvePendingHedges(st, cfg, deps, decisions) {
   const now = deps.nowMs != null ? deps.nowMs : (st.lastCandleEpoch || Date.now());
-  const ttl = (deps.hedgeWorkMinutes != null ? deps.hedgeWorkMinutes : 10) * 60 * 1000;
+  // A RAISE EXPIRES ON STALENESS, WITH A 30-MINUTE BACKSTOP (user, 2026-11-29). recheckWorkingRaises marks a working
+  // raise ph.staleAt once the current book no longer wants it; the clock is only the backstop. The 10-minute window
+  // (09-15, "two candles") predates the walk, and with the walk from 0.4 x mid a raise above ~$1.70 could never reach
+  // its mid inside it (fill rate 6% at $1.70-3, 0-1% above $3 on 11-09..11-27). Wings / offsets / flies keep 10.
+  const ttlOf = (ph) => (ph.kind === 'raise' ? (deps.raiseWorkMinutes != null ? deps.raiseWorkMinutes : 30)
+    : (deps.hedgeWorkMinutes != null ? deps.hedgeWorkMinutes : 10)) * 60 * 1000;
   let filled = 0;
   for (const pos of st.positions) {
     if (pos.filled !== false || !pos.pendingHedge) continue;
     const ph = pos.pendingHedge;
+    const ttl = ttlOf(ph);
+    const due = ph.staleAt != null || (ph.placedEpoch != null && (now - ph.placedEpoch) > ttl);
     // `deps` IS NOT OPTIONAL HERE. markFill reads deps.strikeIncrement to find each leg's neighbours for
     // the chain-monotonicity gate, and deps.underlying to stamp the check. Omitting it — as this and the
     // three hedge-placement sites did — fell back to a hardcoded increment of 10, so the gate that refuses
@@ -4242,7 +4330,7 @@ function resolvePendingHedges(st, cfg, deps, decisions) {
       // re-placed), and let the broker's answer decide — FILLED books it through applyBrokerFills, CANCELED
       // retires it through order-manager.clearDeadOrderState. The TTL runs whether or not the mark reads
       // fillable: a hedge the market crosses but the broker never fills must not hold its slot all day.
-      if (ph.placedEpoch != null && (now - ph.placedEpoch) > ttl && !cancelUnderWay(st, ph.orderId, ph)) {
+      if (due && !cancelUnderWay(st, ph.orderId, ph)) {
         PULLING.add(ph);   // see cancelUnderWay: the order row, not this object, carries the cancel across passes
         const cancelSent = !!(deps.cancelOrder && ph.orderId);
         if (cancelSent) {
@@ -4251,7 +4339,9 @@ function resolvePendingHedges(st, cfg, deps, decisions) {
         }
         decisions.push({ action: `${ph.kind}-expire-cancel`, id: pos.id, legs: pos.legs, limit: ph.limit,
           orderId: ph.orderId || null, cancelSent, mark: chk.mark, restedMs: now - ph.placedEpoch,
-          note: 'TTL reached — cancel requested; kept pending until the broker answers' });
+          ...(ph.staleAt != null ? { stale: ph.staleWhy || true } : {}),
+          note: ph.staleAt != null ? 'no longer wanted by the current book — cancel requested; kept pending until the broker answers'
+            : 'TTL reached — cancel requested; kept pending until the broker answers' });
       }
       continue;
     }
@@ -4292,7 +4382,8 @@ function resolvePendingHedges(st, cfg, deps, decisions) {
       decisions.push({ action: `${ph.kind}-badquote`, id: pos.id, mark: simChk.mark, limit: ph.limit, reason: hBad });
     }
     const hThrough = !!simChk.fillable && !hBad;
-    const hFill = simDwell(ph, hThrough, deps.getLeg, minLooksH);
+    // a raise the current book no longer wants is retired, not filled (recheckWorkingRaises)
+    const hFill = ph.staleAt != null ? false : simDwell(ph, hThrough, deps.getLeg, minLooksH);
     if (hThrough && !hFill) {
       decisions.push({ action: `${ph.kind}-dwell`, id: pos.id, mark: simChk.mark, streak: ph.fillStreak || 0, need: minLooksH });
     }
@@ -4314,8 +4405,9 @@ function resolvePendingHedges(st, cfg, deps, decisions) {
       filled++;
       // `!= null`, not a truthiness test: epoch 0 is a legitimate value and `ph.placedEpoch &&` skipped
       // the expiry entirely for it, so a stale hedge would have worked forever.
-    } else if (ph.placedEpoch != null && (now - ph.placedEpoch) > ttl) {
+    } else if (due) {
       decisions.push({ action: `${ph.kind}-expire`, id: pos.id, legs: pos.legs, limit: ph.limit,
+        ...(ph.staleAt != null ? { stale: ph.staleWhy || true } : {}),
         mark: chk.mark, markLow: pos.markLow, markLowBid: pos.markLowBid, markLowAsk: pos.markLowAsk,
         restedMs: now - ph.placedEpoch });
       const sentH = ph.sentLegs || null;
@@ -5169,7 +5261,7 @@ function resolveRestingCovers(st, cfg, getLeg, decisions, deps) {
 }
 
 module.exports = {
-  releaseLegsIfUnused, isDeadUnfilled,
+  releaseLegsIfUnused, isDeadUnfilled, recheckWorkingRaises, walkStepFor, walkCfg,
   // fallback widths on a sparse strike grid (strike-grid.js)
   widthCtx, posCtx, posCfg, openCtx, hedgeCtx,
   walkRaiseOrders, buildOpenFallback, openFallbackApplies,

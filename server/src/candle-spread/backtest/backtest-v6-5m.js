@@ -587,8 +587,10 @@ function runDay5m(bars, signalFn, opts = {}) {
   // only if the structure marks at or under it on a later bar (bar low / close / high — the 30s marks live
   // sees fall between them). Nothing new is planned while one is working, as live.
   const frResting = opts.floorRaiseResting === true;
-  const frWorkBars = opts.floorRaiseWorkBars != null ? opts.floorRaiseWorkBars : 2;
-  let frWorking = [], frPlaced = 0, frExpired = 0, frNearCapPasses = 0;
+  // 30-minute BACKSTOP (6 bars; was 2), with a staleness recheck each bar (live recheckWorkingRaises, 2026-11-29).
+  const frWorkBars = opts.floorRaiseWorkBars != null ? opts.floorRaiseWorkBars : 6;
+  let frWorking = [], frPlaced = 0, frExpired = 0, frStale = 0, frNearCapPasses = 0;
+  const frStaleWhy = {};
   // GIVE-UP TRIGGER: 'points' (default — N points past the short strike) or a trend-reversal candle break.
   const guTrigger = opts.giveUpTrigger || 'points';
   let sigCoverGiveUps = 0;   // opts.signalCoverGiveUp escalations (result: sigCoverGiveUps)
@@ -1804,12 +1806,52 @@ function runDay5m(bars, signalFn, opts = {}) {
       }
       return placed;
     };
+    // STALENESS RECHECK (live raiseFloor recheck mode): score ONLY the working raise, at its current model price, against
+    // the current book with the planner's own gates. False = the book no longer wants it.
+    const frStillWanted = (w) => {
+      if (opts.floorRaiseRecheck === false) return true;   // live cfg.floorRaiseRecheck
+      const ivAtmF = typeof iv === 'function' ? iv('C', S) : iv;
+      const bw = S * ivAtmF * Math.sqrt(tau) * frSigmas;
+      if (!(bw > 0)) return true;
+      const bookStrikes = [];
+      for (const p of st.positions) { for (const l of p.legs) bookStrikes.push(l.strike); if (p.covered && p.coverLegs) for (const l of p.coverLegs) bookStrikes.push(l.strike); }
+      const { xs, lo: bandLo, hi: bandHi } = FR.samplePoints(S, bw, legIncr, bookStrikes);
+      // the OTHER working raises count as bought (the planner placed the second on a curve that included the first)
+      const others = frWorking.filter((o) => o !== w);
+      const base = xs.map((x) => bookAt(x, null) + others.reduce((t, o) => t + FR.payoff(o.h.legs, x, QTY) - o.h.debit * 100 * QTY, 0));
+      const ivForF = volFn(iv);
+      const pl = w.h.ironOffset != null ? w.h.ledgerLegs : w.h.legs, off = w.h.ironOffset || 0;
+      const price = () => { let m = off; for (const l of pl) m += (l.side === 'long' ? 1 : -1) * bs.bsPrice(l.type, S, l.strike, tau, ivForF(l.type, l.strike));
+        return m > 0 ? { debit: roundTick(m + frSlipTicks * TICK) } : null; };
+      if (!price()) return true;
+      const peakB = Math.max(...base.filter((v, j) => xs[j] >= bandLo && xs[j] <= bandHi));
+      const budget = Number.isFinite(frBudgetFrac) ? frBudgetFrac * peakB - frSpent : Infinity;
+      if (!(budget > 0)) return false;
+      const gNow = floorOf(null);
+      const capR = FR.capAwareRatio({ minRatio: frMinRatio, floorMin: governed && Number.isFinite(lossMax) ? -lossMax : null, gNow,
+        lossMax: governed && Number.isFinite(lossMax) ? lossMax : null, width: G.WIDTH,
+        nearCapFrac: opts.floorRaiseNearCapFrac, nearCapRatio: opts.floorRaiseNearCapRatio });
+      const hr = opts.floorRaiseBookRange === true ? { ...FR.realStrikeRange(st.positions), bandLo, bandHi } : null;
+      // KEEP-BAR (live raiseFloor recheck): ratio >= 1, no distance / trend scaling; risk gates in full.
+      const { best, blockedLocked: _bl, blockedFloor: _bf, blockedNoLift: _bn } = FR.pickBestMulti({ xs, base, cands: [{ kind: w.h.kind, legs: w.h.legs }], price, qty: QTY, minRatio: Math.min(1, capR.minRatio), budget, gNow, objective: frObjective, spot: S, bandLo, bandHi,
+        minRatioFar: null, farSigmas: frFarSigmas, sigmaPts: bw / frSigmas, liftMetric: opts.floorRaiseLiftMetric,
+        floorMin: (() => { const _ll = lateFloorLimit(etMinute(bars[i].dt)); return _ll == null ? capR.floorMin : capR.floorMin == null ? _ll : Math.max(capR.floorMin, _ll); })(), globalRatio: capR.globalRatio,
+        lockedMustLift: opts.floorRaiseLockedLift === true, sideGuard: frSideGuard(S), trendRatio: null,
+        globalFloorWith: (legs, debit) => floorOf({ legs, limit: debit, covered: false, coverLegs: null, coverLimit: null, hedge: true }),
+        skip: hr ? ((legs) => !FR.inHedgeRange(legs, hr)) : null });
+      if (!best) { const k = _bl ? 'locked' : _bf ? 'floor' : _bn ? 'nolift' : 'ratio/valley'; frStaleWhy[k] = (frStaleWhy[k] || 0) + 1; }
+      return !!best;
+    };
     if (frWorking.length) {
       const ivForW = volFn(iv);
       const markAt = (legs, u) => { let m = 0; for (const l of legs) m += (l.side === 'long' ? 1 : -1) * bs.bsPrice(l.type, u, l.strike, tau, ivForW(l.type, l.strike)); return m; };
       const keep = [];
       for (const w of frWorking) {
         if (i <= w.bar) { keep.push(w); continue; }
+        // re-judged only when the book changed since placement / the last check (live recheckWorkingRaises)
+        const _sig = `${st.positions.length}:${st.positions.filter((p) => p.covered).length}`;
+        if (w.bookSig != null && w.bookSig !== _sig) { w.bookSig = _sig; if (!frStillWanted(w)) { frExpired++; frStale++; continue; } }
+        else if (w.bookSig == null) w.bookSig = _sig;
         // An iron-twin raise rests on its iron legs: its mark is the iron's net + the constant offset.
         const wl = w.h.ironOffset != null ? w.h.ledgerLegs : w.h.legs, wo = w.h.ironOffset || 0;
         const best = Math.min(markAt(wl, px.low), markAt(wl, S), markAt(wl, px.high)) + wo;
@@ -1884,7 +1926,8 @@ function runDay5m(bars, signalFn, opts = {}) {
           frBlockedLocked += blockedLocked;
           if (!best) break;
           if (frResting) {
-            for (const h of companion ? [best, companion] : [best]) { frWorking.push({ h: { ...h, ledgerLegs: ledgerLegsOf(h.legs), ironOffset: (ironAlt.get(frKey(h.legs)) || {}).offset }, bar: i, lift: h === best ? best.lift : 0 }); frPlaced++; frThisPass++; }
+            for (const h of companion ? [best, companion] : [best]) { frWorking.push({ h: { ...h, ledgerLegs: ledgerLegsOf(h.legs), ironOffset: (ironAlt.get(frKey(h.legs)) || {}).offset }, bar: i, lift: h === best ? best.lift : 0,
+              bookSig: `${st.positions.length}:${st.positions.filter((p) => p.covered).length}` }); frPlaced++; frThisPass++; }
             break;   // the plan assumed these fill; re-plan only once they resolve
           }
           for (const h of companion ? [best, companion] : [best]) {
@@ -2526,7 +2569,7 @@ function runDay5m(bars, signalFn, opts = {}) {
     giveUpPos: st.positions.filter((p) => p._gu).length,
     giveUpCovered: st.positions.filter((p) => p._gu && p.covered).length,
     floorRaise: floorRaiseOn ? { count: frCount, spent: Math.round(frSpent), lift: Math.round(frLift), blockedLocked: frBlockedLocked,
-      placed: frResting ? frPlaced : frCount, expired: frExpired, trendBlocked: frTrendBlocked.n, nearCapPasses: frNearCapPasses,
+      placed: frResting ? frPlaced : frCount, expired: frExpired, stale: frStale, staleWhy: frStaleWhy, trendBlocked: frTrendBlocked.n, nearCapPasses: frNearCapPasses,
       // fold stages, counted apart so a run says which repair fired: raise-wing (wings) and raise-cap (must-fix offsets)
       wingStage: frWings ? frWingCount : undefined, capStage: frCapFix ? frCapCount : undefined } : null,
     giveUpTrendFires: opts.giveUpTrend ? guTrendFires : undefined,

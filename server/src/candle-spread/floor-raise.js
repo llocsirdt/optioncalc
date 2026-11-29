@@ -179,6 +179,21 @@ function ironTwin(legs) {
   if (Math.abs(offLo - offHi) > 1e-6 || !(offLo > 0)) return null;
   return { legs: iron, offset: Math.round(offLo * 100) / 100 };
 }
+// SAME-PAYOFF TWIN IN THE OTHER OPTION TYPE (user, 2026-11-29): a hedge's direct mid is often far above what it would
+// really sell for, so validate it against the structure with the same payoff built from the other side's quotes —
+// a far-OTM bull call spread against the deep-ITM bear put spread at the same strikes, the user's "width minus that
+// mark". Generic: swap every leg's type; if the payoff difference is CONSTANT in the underlying, that constant is the
+// offset (a vertical: its width; a fly / condor: 0), and fair = twin mid + offset. Null when the difference is not
+// constant (a single leg: C - P = S - K moves with the underlying).
+function parityTwin(legs) {
+  if (!legs || !legs.length) return null;
+  const twin = legs.map((l) => ({ ...l, type: l.type === 'C' ? 'P' : 'C' }));
+  const ks = legs.map((l) => l.strike);
+  const pts = [Math.min(...ks) - 1000, ...ks, Math.max(...ks) + 1000];
+  const diffs = pts.map((x) => (payoff(legs, x, 1) - payoff(twin, x, 1)) / 100);
+  if (diffs.some((d) => Math.abs(d - diffs[0]) > 1e-6)) return null;
+  return { legs: twin, offset: Math.round(diffs[0] * 100) / 100 };
+}
 function realStrikeRange(positions) {
   let lo = Infinity, hi = -Infinity;
   for (const p of positions || []) {
@@ -461,4 +476,4 @@ function pickBestMulti(args) {
   return { best: null, blockedLocked };
 }
 
-module.exports = { ironTwin, inHedgeRange, realStrikeRange, structureQuoteSane, capAwareRatio, valleyCandidates, candidatesFor, samplePoints, candidates, payoff, valleys, requiredRatio, trendSidedRatios, pickBest, pickBestMulti };
+module.exports = { parityTwin, ironTwin, inHedgeRange, realStrikeRange, structureQuoteSane, capAwareRatio, valleyCandidates, candidatesFor, samplePoints, candidates, payoff, valleys, requiredRatio, trendSidedRatios, pickBest, pickBestMulti };
