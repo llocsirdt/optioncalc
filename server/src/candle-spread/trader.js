@@ -849,7 +849,17 @@ async function openPosition(st, res, openSide, cfg, deps, decisions, legStyle) {
   let payload = res.payload, sentNet = 'DEBIT', sentLegs = res.legs, sentLimit = res.limit;
   if (style === 'credit') {
     const c = buildCreditOpenOrder(openSide, res.lower, res.upper, cfg, deps.getLeg, res.mark, res.limit);
+    // A PREFERRED CREDIT IS NOT A FORCED ONE (2026-11-29). legStyle is the leg-uniqueness resolver's style, and the
+    // resolver returns it for EVERY resolution, including 'ideal' (credit was only the recapture / capital-trigger
+    // preference and the debit legs are free). Treating every legStyle as forced abandoned 883 opens on 11-20..11-27
+    // whose debit at the same strikes was legal. The credit is forced only when the debit legs conflict with the
+    // ledger, or when the funds guard flipped this open to credit; otherwise fall back to the debit like recapture does.
+    const debitFree = !(deps.enforceLegUniqueness && deps._ledger) || !deps._ledger.conflicts(res.legs || []);
+    const fundsForced = decisions.some((d) => d.action === 'funds-style' && d.kind === 'open' && d.side === openSide && d.to === 'credit');
     if (!c.error) { payload = c.payload; sentNet = 'CREDIT'; sentLegs = c.legs; sentLimit = c.limit; }
+    else if (legStyle && debitFree && !fundsForced) {
+      decisions.push({ action: 'credit-open-fallback', side: openSide, error: c.error, reason: 'credit was preferred, not forced: the debit legs are free' });
+    }
     else if (legStyle) {
       // FORCED TWIN — leg-uniqueness picked the credit style because the debit legs conflict with a
       // position we already hold, so there is no debit to fall back to and the open is abandoned.
@@ -2123,6 +2133,9 @@ async function processCandleClose(record, candle, priorCandle, deps) {
   // The trend context is computed once per candle (index.js, from the signal series) and KEPT on the state:
   // the 30s sub-bar worker has no `A`, and give-up urgency must read the same trend between candles.
   if (deps && deps.trendCtx) st.trendCtx = deps.trendCtx;
+  // The NQ stack-trend read at this close, kept for reopenAfterCover: the 30 s worker has no `A`, and a reopen there is
+  // judged on the latest completed read (the backtest's reopen reads the same bar's sgNq15/60).
+  if (deps && deps.stackGate === 'nqNotAgainst' && deps.A) { try { st.nqStack = TS.nqStackTrend(deps.A); } catch (e) { /* keep the last read */ } }
   // CANDLE GIVE-UP (deps.giveUpCandle, giveup-candle.js): judged once per CLOSED 5m candle on the signal series —
   // a 15m reversal, or two 5m reversals in a row (rolling across 15m boundaries). A fired side flags its open,
   // uncovered positions; the 30s pass (workRestingCovers) then works their covers to the give-up price. The flag
@@ -2773,7 +2786,21 @@ function buildOpen(side, underlying, cfg, getLeg) {
   const center = L.centerStrike(underlying, cfg.strikeIncrement);
   // spreadShift (default 0 = ATM) shifts the spread ITM for the $40 short-ATM geometry; capFrac is the
   // risk/reward CEILING (default 0.65 of width) and GATES the trade — it never sets the price.
-  const { lower, upper } = L.spreadStrikesShifted(center, cfg.spreadWidth, cfg.spreadShift || 0, side);
+  let { lower, upper } = L.spreadStrikesShifted(center, cfg.spreadWidth, cfg.spreadShift || 0, side);
+  // OFF-GRID CENTRING (2026-11-29). center ± W/2 lands between strikes when W/2 is not a multiple of the grid: on a
+  // sparse-grid day 20W trades 25W on 25-pt strikes (half = 12.5) and 40W trades 50W on 50-pt strikes (half = 25).
+  // Every -cATM open on 11-20 asked for strikes like P25587.5 (340 failures) and fell back to another geometry.
+  // The ATM-centred equivalent on the grid is the spread whose middle is nearest the underlying.
+  const incr = cfg.strikeIncrement;
+  if (incr > 0 && (Math.abs(lower / incr - Math.round(lower / incr)) > 1e-9)) {
+    const shift = cfg.spreadShift || 0;
+    // a tie (spot exactly between two equally centred placements) goes to the OUT-of-the-money one for the side, so the
+    // at-the-money leg is the long one: bull rounds up, bear rounds down
+    const x = (underlying - cfg.spreadWidth / 2) / incr;
+    const lo0 = (side === 'bull' ? Math.floor(x + 0.5) : Math.ceil(x - 0.5)) * incr;
+    lower = side === 'bull' ? lo0 - shift : lo0 + shift;
+    upper = lower + cfg.spreadWidth;
+  }
   return withOverCap(buildOpenAtStrikes(side, lower, upper, cfg, getLeg, underlying), side, lower, upper, cfg, getLeg, underlying);
 }
 
@@ -3458,6 +3485,14 @@ async function reopenAfterCover(st, cfg, deps, decisions) {
   // Every open gate: governor, late floor, ratchet, cap.
   const ex = { filled: true, legs: res.legs, limit, quantity: cfg.quantity, covered: false };
   const nowMin = etMinNow(deps);
+  // THE BRAKE AND THE STACK GATE APPLY TO A REOPEN TOO (2026-11-29). A reopen is a new open: no-open / wind-down /
+  // halt (deps.blockNewOpens) must stop it, and on v9sg a reopen beside an uncovered same-side position is an ADD the
+  // stack gate refuses while the NQ trend points against it. Both used to be checked only on the signal's open.
+  if (deps.blockNewOpens) return done('strategy-control: no new opens');
+  if (deps.stackGate === 'nqNotAgainst' && st.positions.some((p) => p && !p.hedge && !p.manual && p.side === side && p.filled !== false && !p.covered)) {
+    const r = deps.A ? TS.nqStackTrend(deps.A) : st.nqStack;
+    if (r && !TS.stackGatePasses(side, r)) return done('stack-gate', { nq15: r.t15, nq60: r.t60 });
+  }
   const ls = lockStopLatch(st, deps, decisions);
   if (ls) return done('lock-stop', { lockedAtMin: ls.atMin, lockedFloor: ls.floor });
   if (govOn(deps) && -govFloor(st, deps, ex) > deps.lossMax) return done('governor', { projectedFloor: round2(govFloor(st, deps, ex)) });

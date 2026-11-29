@@ -95,6 +95,26 @@ const mkSt = (pos, sig) => ({ positions: [pos], cashDeployed: 0, openN: 1, lastU
     const st = mkSt(bull(21990)); st.pendingOpenId = 'x';
     ok(await trader.reopenAfterCover(st, cfg, deps(T0 + 130000), []) === 0, 'waits while an open is working');
   }
+  // 2026-11-29: the brake (no-open / wind-down / halt -> deps.blockNewOpens) stops a reopen
+  {
+    const st = mkSt(bull(21990, { limit: 9.0 })), d = [];
+    const n = await trader.reopenAfterCover(st, cfg, { ...deps(T0 + 130000), blockNewOpens: true }, d);
+    ok(n === 0 && d.some((x) => x.action === 'reopen-skip' && /no new opens/.test(x.reason)), 'the brake blocks a reopen, and says so');
+  }
+  // 2026-11-29: v9sg stack gate — a reopen beside an uncovered same-side position is an ADD, refused against the NQ trend
+  {
+    const held = { id: 'p2', side: 'bull', legs: [{ side: 'long', type: 'C', strike: 21980 }, { side: 'short', type: 'C', strike: 21990 }],
+      quantity: 1, limit: 6, filled: true, covered: false, placedEpoch: T0 + 500 };
+    const against = { t15: -1, t60: -1 }, withIt = { t15: 1, t60: 1 };
+    const st1 = mkSt(bull(21990, { limit: 9.0 })); st1.positions.push(held); st1.nqStack = against;
+    const d1 = [];
+    const n1 = await trader.reopenAfterCover(st1, cfg, { ...deps(T0 + 130000), stackGate: 'nqNotAgainst' }, d1);
+    ok(n1 === 0 && d1.some((x) => x.action === 'reopen-skip' && x.reason === 'stack-gate'), 'stack gate: an ADD reopen against the NQ trend is refused');
+    const st2 = mkSt(bull(21990, { limit: 9.0 })); st2.positions.push({ ...held }); st2.nqStack = withIt;
+    ok(await trader.reopenAfterCover(st2, cfg, { ...deps(T0 + 130000), stackGate: 'nqNotAgainst' }, []) === 1, 'stack gate: with the trend it reopens');
+    const st3 = mkSt(bull(21990, { limit: 9.0 })); st3.nqStack = against;
+    ok(await trader.reopenAfterCover(st3, cfg, { ...deps(T0 + 130000), stackGate: 'nqNotAgainst' }, []) === 1, 'stack gate: not an ADD (nothing uncovered on the side) -> reopens');
+  }
 
   console.log(`reopen after cover: ${pass} passed, ${fail} failed`);
   if (fail) process.exit(1);

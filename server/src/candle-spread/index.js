@@ -2721,7 +2721,8 @@ let tickBusy = false;
 // used above its own declaration sits in the temporal dead zone — safe only because module load finishes
 // before any timer fires, which is not a property worth depending on.
 let pollBusy = false;
-function attemptTick(kind, retriesLeft) {
+let workBusy = false;      // never overlap a worker pass with itself or with a candle tick (declared here for attemptTick)
+function attemptTick(kind, retriesLeft, busyWaits = 0) {
   // DEFER IF A POLL IS MID-FLIGHT, do not skip. All three writers read-modify-write the WHOLE run record
   // (store.initRun re-parses from disk, writeRun rewrites the file), so an overlap loses whichever write
   // lands first — in full, silently, and leaving a file that parses perfectly. The poller already skips
@@ -2731,19 +2732,45 @@ function attemptTick(kind, retriesLeft) {
   // candle close, and everything else follows from it. A poll takes well under a second, so the retry
   // costs latency and nothing else. Give up deferring after a few tries rather than drop the candle —
   // a stuck pollBusy must never be able to stop the engine trading.
-  if (pollBusy && retriesLeft > 0) {
-    setTimeout(() => attemptTick(kind, retriesLeft - 1), 400);
+  // ...AND IF A WORKER PASS IS MID-FLIGHT (2026-11-29). The worker checks tickBusy only when it STARTS, so a candle
+  // tick that arrived during a worker pass ran alongside it and the two rewrote the same records; a cover or fill
+  // booked by one could be silently overwritten by the other. A worker pass is seconds long; defer the same way.
+  // Its own budget (~30 s), not the candle-pending retries: a 148-variant worker pass can outlast 12 x 400 ms.
+  if ((pollBusy || workBusy) && busyWaits < 75) {
+    setTimeout(() => attemptTick(kind, retriesLeft, busyWaits + 1), 400);
     return;
   }
   const groups = {};
   tickBusy = true;
   for (const run of RUNS) { (groups[groupKey(run)] = groups[groupKey(run)] || []).push(run); }
-  Promise.all(Object.values(groups).map(runs => processGroup(runs, kind).catch(e => ({ error: e.message }))))
+  const groupList = Object.values(groups);
+  // A THROWN CANDLE IS NOT A SILENT ONE (2026-11-29). An exception inside processGroup used to resolve to { error } —
+  // never logged, never retried, never written anywhere — and the whole group skipped that candle (11-09 15:00 is
+  // missing from all 140 runs; 11-23 09:30-09:45 too). It now logs with its stack and retries like a pending candle;
+  // if the candle still could not be processed when the retries run out, every run in that group gets a
+  // `candle_skipped` event saying why, so a missing tick is visible in the record instead of being a silent hole.
+  Promise.all(groupList.map(runs => processGroup(runs, kind).catch(e => {
+    console.error(`[candle-spread] tick for ${runs.length} run(s) THREW at ${markOf(currentMark())}:`, (e && e.stack) || e);
+    return { pending: `exception: ${(e && e.message) || e}`, error: (e && e.message) || String(e) };
+  })))
     .then(results => {
       const stillPending = results.some(r => r && r.pending);
       if (stillPending && retriesLeft > 0) {
         setTimeout(() => attemptTick(kind, retriesLeft - 1), 5000);   // stays busy across the retry
       } else {
+        if (stillPending) {
+          const mark = markOf(currentMark());
+          results.forEach((r, gi) => {
+            // not-tradable is the designed evidence gate (holiday / halt / dead feed), recorded on its own path
+            if (!(r && r.pending) || String(r.pending).startsWith('not-tradable')) return;
+            console.error(`[candle-spread] candle ${mark} SKIPPED for ${groupList[gi].length} run(s): ${r.pending}`);
+            for (const run of groupList[gi]) {
+              const record = initRunSafe({ ...run, expiration: run.expiration || todayEST() }, todayEST(), 'candle skipped');
+              if (record) store.appendEvent(record, { type: 'candle_skipped', mark, reason: r.pending, kind,
+                note: 'this candle was not processed after every retry; no decision was taken on it' });
+            }
+          });
+        }
         tickBusy = false;
       }
     })
@@ -2774,7 +2801,6 @@ function attemptTick(kind, retriesLeft) {
 // smaller error than pretending a resting order cannot fill for five minutes.
 const WORK_MS = Number(process.env.CANDLE_SPREAD_WORK_MS) || 30000;
 let workTimer = null;
-let workBusy = false;      // never overlap a pass with itself or with a candle tick
 async function runRestingWork() {
   if (!started || workBusy || tickBusy || pollBusy) return;
   if (!(DEPS && DEPS.getOrFetchChainData)) return;
@@ -3156,6 +3182,9 @@ async function runOrderPollInner() {
 // width would slot in just before this.)
 async function eodSettlement() {
   tickBusy = true;                 // settlement rewrites every record; the worker must stand clear
+  // A worker pass or a poll that STARTED before this point is still writing (2026-11-29): wait for it to finish
+  // (bounded at ~30 s, so a stuck flag can never stop settlement) instead of overlapping its record writes.
+  for (let i = 0; i < 75 && (workBusy || pollBusy); i++) await new Promise((r) => setTimeout(r, 400));
   try { return await eodSettlementInner(); } finally { tickBusy = false; }
 }
 async function eodSettlementInner() {
@@ -4286,6 +4315,9 @@ module.exports = {
   effectiveDryRun,
   _setDeps: (d) => { DEPS = d; },
   _setRuns: (r) => { RUNS = r; },
+  // WRITER SERIALIZATION (2026-11-29 test hook): read / set the three busy flags and drive attemptTick directly.
+  _busy: { get: () => ({ tickBusy, workBusy, pollBusy }), set: (o) => { if ('workBusy' in o) workBusy = o.workBusy; if ('pollBusy' in o) pollBusy = o.pollBusy; if ('tickBusy' in o) tickBusy = o.tickBusy; } },
+  _attemptTick: (kind, retries) => attemptTick(kind, retries),
   // LIVE-ENGINE DAY REPLAY (scripts/candle-spread/replay-live-day.js, 2026-11-06): the replay drives the SAME tick,
   // sub-bar worker and settlement the scheduler does, under a faked clock and file-backed DEPS. Export only — nothing
   // here changes what the live engine does.

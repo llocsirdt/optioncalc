@@ -2326,6 +2326,9 @@ function runDay5m(bars, signalFn, opts = {}) {
           reason: 'reopen', sigEpoch: nowEpoch };
         const cand = { legs: o.legs, limit, covered: false };
         const _m = etMinute(bars[i].dt);
+        // live reopenAfterCover 'stack-gate' (2026-11-29): a reopen beside an uncovered same-side position is an ADD
+        if (stackGate === 'nqNotAgainst' && st.positions.some((p) => !p.hedge && p.side === side && !p.covered)
+          && !TS.stackGatePasses(side, { t15: sgNq15, t60: sgNq60 })) { src.reopened = 'stack-gate'; reo.stack = (reo.stack || 0) + 1; continue; }
         if (lockStopCheck(_m, nowEpoch)) { src.reopened = 'lock-stop'; lockStopReopens++; continue; }   // live: reopenAfterCover 'lock-stop'
         if (governed && -floorOf(cand, openLadderModel) > lossMax) { src.reopened = 'governor'; reo.gov++; continue; }
         const _late = lateFloorLimit(_m);
