@@ -28,6 +28,8 @@ function makeLegLedger(backing) {
     // the side it replaced (null when it agreed or was absent) so the caller can report the disagreement.
     force(type, strike, side) { const k = key(type, strike); const was = sides[k] || null; sides[k] = side; return was && was !== side ? was : null; },
     size() { return Object.keys(sides).length; },
+    // Free one strike (2026-11-29). Callers must first prove nothing live uses it (see trader.releaseLegsIfUnused).
+    release(type, strike) { delete sides[key(type, strike)]; },
   };
 }
 

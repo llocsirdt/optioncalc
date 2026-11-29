@@ -2347,7 +2347,10 @@ async function processCandleClose(record, candle, priorCandle, deps) {
           ...(keep ? { kept: 'awaiting broker confirmation' } : {}),
           reason: openSide && openSide !== pos.side ? `reversal → ${openSide}` : coverSet.includes(pos.side) ? `cover signal on ${pos.side}` : 'reopen window closed (15m close)' });
         if (keep) pos.cancelRequestedAt = Date.now();
-        else st.positions = st.positions.filter(p => p.id !== pos.id);
+        else {
+          st.positions = st.positions.filter(p => p.id !== pos.id);
+          releaseLegsIfUnused(st, (pos.openOrder && pos.openOrder.legs) || pos.sentLegs || pos.legs);   // never traded
+        }
         st.pendingOpenId = null;
       } else {
         await resolvePendingOpen(st, cfg, deps, decisions);   // still our view — try to fill it, else work it
@@ -3214,16 +3217,29 @@ function planCoverAtK(pos, k, cfg, getLeg) {
 }
 // Release ledger strikes a cancelled cover had reserved and nothing else in the book uses (simulation only — a
 // live run's ledger is seeded from the account, which never held a cancelled order's legs anyway).
-function releaseCoverLegs(st, legs) {
-  if (!st || !st.legLedger || !legs) return;
+function releaseCoverLegs(st, legs) { releaseLegsIfUnused(st, legs); }
+// A position that never traded and never will (2026-11-29): an expired hedge, a cancelled / stale / re-struck open.
+// It held nothing, so its strikes must not count as "in use" — they used to block the ledger all day (5,751 strikes
+// on 11-09..11-27 held only by hedges never owned; 194 runs ended holding strikes of never-filled opens).
+function isDeadUnfilled(p) {
+  return !!p && p.filled === false && (p.expired === true || p.staleAt != null || p.orderStatus === 'cancelled' || p.orderStatus === 'expired');
+}
+// Free ledger strikes `legs` that NOTHING LIVE in the book uses: no filled position, no working open or hedge, no
+// resting or filled cover. Simulation only — a broker run's ledger is seeded from the account. Returns what it freed.
+function releaseLegsIfUnused(st, legs) {
+  if (!st || !st.legLedger || !legs) return [];
   const key = (l) => `${String(l.type).toUpperCase()}${l.strike}`;
   const used = new Set();
   for (const p of st.positions || []) {
+    if (isDeadUnfilled(p)) continue;
     for (const l of (p.openOrder && p.openOrder.legs) || p.sentLegs || p.legs || []) used.add(key(l));
+    if (p.pendingHedge && p.pendingHedge.sentLegs) for (const l of p.pendingHedge.sentLegs) used.add(key(l));
     if (p.covered) for (const l of p.coverSentLegs || p.coverLegs || []) used.add(key(l));
     if (p.pendingCover) for (const l of p.pendingCover.sentLegs || p.pendingCover.legs || []) used.add(key(l));
   }
-  for (const l of legs) if (!used.has(key(l))) delete st.legLedger[key(l)];
+  const freed = [];
+  for (const l of legs) { const k = key(l); if (!used.has(k) && k in st.legLedger) { delete st.legLedger[k]; freed.push(k); } }
+  return freed;
 }
 // MOVE A RESTING COVER TO ANOTHER STRIKE. Under the broker: ask for the cancel and keep the pending cover until
 // Schwab answers — a fill that beats the cancel books the OLD cover exactly as sent (account truth), a confirmed
@@ -4302,6 +4318,7 @@ function resolvePendingHedges(st, cfg, deps, decisions) {
       decisions.push({ action: `${ph.kind}-expire`, id: pos.id, legs: pos.legs, limit: ph.limit,
         mark: chk.mark, markLow: pos.markLow, markLowBid: pos.markLowBid, markLowAsk: pos.markLowAsk,
         restedMs: now - ph.placedEpoch });
+      const sentH = ph.sentLegs || null;
       pos.pendingHedge = null; pos.orderStatus = 'expired';
       pos.expired = true;                    // filtered out below rather than spliced, so the row survives
       // THE LEDGER IS NOT RELEASED, and that is a deliberate call rather than an oversight. These legs were
@@ -4316,7 +4333,13 @@ function resolvePendingHedges(st, cfg, deps, decisions) {
       // on 2026-09-22. Each burns at most two strikes for the rest of that one variant-day. That does not
       // buy the risk of a ledger that can free a leg we are holding. Recorded on the decision so the cost
       // is visible if it ever stops being four.
-      decisions[decisions.length - 1].ledgerStillHeld = (pos.legs || []).map((l) => l.type + l.strike);
+      //
+      // REVISITED 2026-11-29: the premise is gone — 7,923 raise + 101 wing + 42 offset expiries on 11-09..11-27, and
+      // 1,167 of 1,961 runs ended the day holding 5,751 strikes that came only from hedges never owned. The release
+      // now goes through releaseLegsIfUnused: a strike is freed only when NOTHING live in the book (filled position,
+      // working open or hedge, resting or filled cover) still uses it — the rebuild-from-the-book check, with dead
+      // unfilled rows excluded. Simulation only (this is the mark path; a broker run's ledger comes from the account).
+      decisions[decisions.length - 1].ledgerReleased = releaseLegsIfUnused(st, (pos.legs || []).concat(sentH || []));
     }
   }
   // Drop expired orders from the working list once logged: they were never held, so leaving them would
@@ -4403,6 +4426,7 @@ async function resolvePendingOpen(st, cfg, deps, decisions) {
     const lastMove = pos.lastMoveEpoch != null ? pos.lastMoveEpoch : pos.placedEpoch;
     if (lastMove != null && nowS - lastMove >= staleMs) {
       pos.orderStatus = 'cancelled'; pos.staleAt = nowS;
+      releaseLegsIfUnused(st, (pos.openOrder && pos.openOrder.legs) || pos.sentLegs || pos.legs);   // never traded (mark path)
       if (st.pendingOpenId === pos.id) st.pendingOpenId = null;
       decisions.push({ action: 'open-stale', positionId: pos.id, side: pos.side, limit: pos.limit, mark: chk.mark,
         restedMin: Math.round((nowS - lastMove) / 60000),
@@ -4432,6 +4456,7 @@ async function resolvePendingOpen(st, cfg, deps, decisions) {
           cancelSent: !!(deps.cancelOrder && pos.orderId), ...(broker ? { kept: 'awaiting broker confirmation' } : {}),
           note: `at its cap for ${cfg.openRestrikeMin} min without a fill — cancelled so the next bar can re-strike` });
         if (broker) pos.cancelRequestedAt = nowR;
+        else releaseLegsIfUnused(st, (pos.openOrder && pos.openOrder.legs) || pos.sentLegs || pos.legs);   // never traded
         if (st.pendingOpenId === pos.id) st.pendingOpenId = null;
         // deps.openRestrikeReplace: the next candle close re-places this side at current strikes (processCandleClose).
         if (deps.openRestrikeReplace) st.restrike = { side: pos.side, n: (pos.restrikeN || 0) + 1, of: pos.id, at: nowR };
@@ -5144,6 +5169,7 @@ function resolveRestingCovers(st, cfg, getLeg, decisions, deps) {
 }
 
 module.exports = {
+  releaseLegsIfUnused, isDeadUnfilled,
   // fallback widths on a sparse strike grid (strike-grid.js)
   widthCtx, posCtx, posCfg, openCtx, hedgeCtx,
   walkRaiseOrders, buildOpenFallback, openFallbackApplies,

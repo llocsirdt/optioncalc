@@ -268,6 +268,18 @@ function runDay5m(bars, signalFn, opts = {}) {
   // (every altEvery opens), so opens spread across both option ladders → fewer leg conflicts / shifts.
   const recapAlt = opts.recaptureAlternate === true;
   const ledger = LL.makeLegLedger();
+  // A WORKING OPEN THAT DIES UNFILLED HELD NOTHING (2026-11-29; live trader.releaseLegsIfUnused): free its strikes,
+  // unless something live in the book still uses them.
+  const releaseIfUnused = (legs) => {
+    if (!enforceLegs || !legs) return;
+    const k = (l) => `${String(l.type).toUpperCase()}${l.strike}`, used = new Set();
+    for (const p of st.positions) {
+      for (const l of p.ledgerLegs || p.legs || []) used.add(k(l));
+      for (const l of p.coverLegs || []) used.add(k(l));
+      if (p.pendingCover) for (const l of p.pendingCover.legs || []) used.add(k(l));
+    }
+    for (const l of legs) if (!used.has(k(l))) ledger.release(l.type, l.strike);
+  };
   // COVER STRIKE CHOICE (2026-10-12, user: "on a 40 wide spread the cover short leg can be anywhere from just a
   // single strike inside the open's long leg, out to the same short leg, or beyond to widen the plateau").
   // A cover is named by k = strikes from the position's own short strike toward its profit side: k = 0 the tent
@@ -1007,6 +1019,7 @@ function runDay5m(bars, signalFn, opts = {}) {
         if (o.belowBand) openLowBand++;
         const _nd = o.limit * 100 * QTY;
         st.positions.push({ side: side, shortStrike: o.shortStrike, legs: o.legs, limit: o.limit, covered: false, pendingCover: null, coverLegs: null, coverLimit: null, openEpoch: nowEpoch, openTime: nowET,
+          ...(resolvedLegs ? { ledgerLegs: resolvedLegs } : {}),   // the legs the ledger recorded (may be the credit twin)
           openReason: o.reason, sigEpoch: o.sigEpoch, openUnder: S, _openI: i, ...(o._touchLvl != null ? { touchLvl: o._touchLvl } : {}),
           ...(o._natural ? { _nat: o._natural } : {}), ...(o._reopen ? { reopenOf: true } : {}) });
         if (o._reopen) reo.filled++;
@@ -1104,18 +1117,18 @@ function runDay5m(bars, signalFn, opts = {}) {
       }
       if (opensNow) {
         st.pendingOpen = null; openFilledL++; openPaidUp += round2(po.limit - po.base);
-        commitOpen(po.side, { ...po.o, limit: po.limit }, null, false);
+        commitOpen(po.side, { ...po.o, limit: po.limit }, po.ledgerLegs || null, false);
         if (fillAt) { const np = st.positions[st.positions.length - 1]; if (np && np.openEpoch === nowEpoch) np._fillAt = fillAt; }
       } else if (opts.openRestrikeMin > 0 && po.limit >= po.cap - 1e-9
         && nowEpoch - (po.atCapMs != null ? po.atCapMs : (po.atCapMs = nowEpoch)) >= opts.openRestrikeMin * 60000) {
         // RE-STRIKE TIMEOUT — mirrors trader.resolvePendingOpen: at its cap for openRestrikeMin minutes without
         // a fill, the open is cancelled so the next bar can re-place at current strikes and prices.
-        st.pendingOpen = null; openRestruck++; markBookDirty();
+        st.pendingOpen = null; openRestruck++; releaseIfUnused(po.ledgerLegs); markBookDirty();
         // opts.openRestrikeReplace: re-place the SAME side at the next open decision (this bar's), at current strikes.
         if (opts.openRestrikeReplace) st.restrike = { side: po.side, n: (po.restrikeN || 0) + 1 };
       } else if (nowEpoch - po.lastMoveMs >= 90 * 60000) {
         // live's orphan backstop (order-manager staleOpenCancelMs): no movement for 90 minutes -> cancelled
-        st.pendingOpen = null; openStale++; markBookDirty();
+        st.pendingOpen = null; openStale++; releaseIfUnused(po.ledgerLegs); markBookDirty();
       }
     }
     // (a0) PROACTIVE DEEP-ITM COVER (v8) — a leader is deep enough ITM to lock a good tent → rest a cover.
@@ -1995,7 +2008,7 @@ function runDay5m(bars, signalFn, opts = {}) {
     // the same point). A working REOPEN that has not filled by the next 15m close is cancelled (live: reopenExpired).
     if (reopenOn && bars[i].fifteen) {
       lastSig15 = { at: nowEpoch, openSide: sig.openSide || null, coverSides: coverSet.slice() };
-      if (st.pendingOpen && st.pendingOpen.o && st.pendingOpen.o._reopen) { st.pendingOpen = null; reo.expired++; markBookDirty(); }
+      if (st.pendingOpen && st.pendingOpen.o && st.pendingOpen.o._reopen) { const _po = st.pendingOpen; st.pendingOpen = null; reo.expired++; releaseIfUnused(_po.ledgerLegs); markBookDirty(); }
     }
     // OPEN LADDER — ONE WORKING OPEN (live: openPosition's open-skip-pending) and CANCEL ON A REVERSAL (live:
     // the cancel-open branch): the signal now wants the other side, or wants this side covered.
@@ -2003,7 +2016,7 @@ function runDay5m(bars, signalFn, opts = {}) {
       const po = st.pendingOpen;
       // natural cover: a working REV is not cancelled by the v6 signal turning back
       if (((sig.openSide && sig.openSide !== po.side) || coverSet.includes(po.side)) && !(po.o && po.o._natural && !sig._natural)) {
-        st.pendingOpen = null; openCanceled++; markBookDirty();
+        st.pendingOpen = null; openCanceled++; releaseIfUnused(po.ledgerLegs); markBookDirty();
       } else if (sig.openSide) { openSkipPending++; sig.openSide = null; }
     }
     // RE-STRIKE RE-PLACE (opts.openRestrikeReplace): an open cancelled at its cap is placed again on the same side at
@@ -2269,7 +2282,7 @@ function runDay5m(bars, signalFn, opts = {}) {
               : (G.capFrac != null ? round2(G.WIDTH * G.capFrac) : o.limit),
             placedMs: nowEpoch, placedUnder: S, lastMoveMs: nowEpoch, restrikeN,
             pos: { legs: o.legs, limit: o.limit, covered: false, coverLegs: null, coverLimit: null } };
-          if (enforceLegs) { ledger.record(resolvedLegs); legOpenN++; }
+          if (enforceLegs) { ledger.record(resolvedLegs); legOpenN++; st.pendingOpen.ledgerLegs = resolvedLegs; }
           st.dir = sig.openSide;
           markBookDirty();
         } else commitOpen(sig.openSide, o, resolvedLegs, true);
@@ -2349,7 +2362,7 @@ function runDay5m(bars, signalFn, opts = {}) {
           openPlaced++;
           st.pendingOpen = { side, o, base: limit, limit, cap: paid, placedMs: nowEpoch, placedUnder: S, lastMoveMs: nowEpoch, restrikeN: 0,
             pos: { legs: o.legs, limit, covered: false, coverLegs: null, coverLimit: null } };
-          if (enforceLegs) { ledger.record(resolvedLegs); legOpenN++; }
+          if (enforceLegs) { ledger.record(resolvedLegs); legOpenN++; st.pendingOpen.ledgerLegs = resolvedLegs; }
           st.dir = side;
           markBookDirty();
         } else commitOpen(side, o, resolvedLegs, true);
