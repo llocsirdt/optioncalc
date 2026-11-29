@@ -2009,6 +2009,38 @@ function makeReplaceOrder(run, record) {
     } catch (e) {
       store.appendEvent(record, { type: 'order_error', meta, payload: sendPayload, note: `Schwab replace failed: ${e && e.message}` });
       console.error(`[candle-spread] ${run.variant} REPRICE FAILED #${orderId}: ${e && e.message}`);
+      // THE BROKER'S ANSWER IS THE STATUS (2026-11-29). "Order in status REJECTED cannot be replaced" arrives before the
+      // 20 s poller has seen the death, so the guard above (which reads the tracked row) did not stop it, the strategy
+      // reverted its price, and the next pass asked again: 176 refused replaces on 11-09..11-27 (144 on v4-40 on 11-27),
+      // each leaving that cover unplaced. Take the status from the answer, exactly as the poller would:
+      //   REJECTED / CANCELED / EXPIRED -> mark the row dead and clear the pending state (case 3 above), so the next
+      //     pass places a NEW order instead of re-asking;
+      //   FILLED -> mark nothing dead and clear nothing (that would invite a second order). Stop asking and let the
+      //     poller book the fill.
+      const m = /in status\s+([A-Z_]+)\s+cannot be replaced/i.exec((e && e.message) || '');
+      const said = m ? m[1].toUpperCase() : null;
+      if (said) {
+        const row = ((record.state && record.state.liveOrders) || []).find((x) => x && x.orderId === orderId);
+        if (said === 'FILLED') {
+          if (row) row.brokerSaidFilledAt = Date.now();
+          store.appendEvent(record, { type: 'order_replace_skipped', orderId, kind: meta && meta.kind, status: 'filled', meta,
+            note: 'not replaced: the broker says this order already FILLED; the poller books the fill' });
+          return { status: 'skipped:filled', orderId, sent: false };
+        }
+        if (om.DEAD.has(said) && said !== 'REPLACED') {
+          let cleared = null;
+          if (row && !om.isTerminal(row)) {
+            row.status = om.mapStatus(said);
+            row.statusFromReplaceAnswer = true;
+            if (!row.testMode && !row.supersededByFill && !row.replaceIdUnknown) cleared = om.clearDeadOrderState(record, row);
+          }
+          store.appendEvent(record, { type: 'order_replace_skipped', orderId, kind: meta && meta.kind, status: om.mapStatus(said), meta,
+            cleared: cleared || undefined,
+            note: `not replaced: the broker answered that this order is ${said}`
+              + (cleared ? ` — ${cleared} state cleared; the next pass places a new order` : '') });
+          return { status: `skipped:${om.mapStatus(said)}`, orderId, sent: false, cleared: cleared || undefined };
+        }
+      }
       return { status: 'error', orderId, error: e && e.message };
     }
   };

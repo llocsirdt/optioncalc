@@ -119,6 +119,47 @@ const giveUpDeps = (replaceOrder) => ({ getLeg, coverGiveUp: true, giveUpPoints:
     ok(out.status === 'skipped:rejected' && !out.cleared && pos.pendingCover, 'test order rejected: refused, simulated state untouched');
   }
 
+  // ── 6. THE BROKER SAYS IT IS DEAD BEFORE THE POLLER DOES (2026-11-29): the row still reads 'working', Schwab answers
+  //       "Order in status REJECTED cannot be replaced". The answer IS the status: dead -> cleared, next pass re-places.
+  for (const said of ['REJECTED', 'CANCELED', 'EXPIRED']) {
+    const c = client();
+    c.updateOrderById = async (_h, id) => { c.calls.upd.push(id); throw new Error(`400 - Bad Request - Details: Order in status ${said} cannot be replaced`); };
+    cs._setDeps({ isProd: true, tradingClient: c, accountHash: 'h' });
+    const pos = mkPos('B6');
+    const row = { orderId: 'B6', kind: 'cover-rest', positionId: 'p1', status: 'working' };
+    const r = rec(pos, [row]);
+    const rp = cs.makeReplaceOrder(liveRun, r);
+    const out = await rp('B6', { orderType: 'NET_DEBIT', price: 5, legs: [] }, { kind: 'cover-giveup', of: 'p1' });
+    ok(out.status === `skipped:${said.toLowerCase()}` && out.cleared === 'cover', `broker says ${said}: refused and cover state cleared (${JSON.stringify(out)})`);
+    ok(row.status === said.toLowerCase() && row.statusFromReplaceAnswer, `broker says ${said}: the row is marked ${said.toLowerCase()} now, not 20 s later`);
+    ok(pos.pendingCover == null, `broker says ${said}: pendingCover cleared so the placement path re-places it`);
+    const out2 = await rp('B6', { orderType: 'NET_DEBIT', price: 5.1, legs: [] }, { kind: 'cover-giveup', of: 'p1' });
+    ok(c.calls.upd.length === 1 && /^skipped:/.test(out2.status), `broker says ${said}: a second replace is not sent to the dead id (${c.calls.upd.length} sends)`);
+  }
+  // ── 7. ...but FILLED is not dead: nothing cleared (that would invite a second order), the poller books the fill ──
+  {
+    const c = client();
+    c.updateOrderById = async (_h, id) => { c.calls.upd.push(id); throw new Error('400 - Bad Request - Details: Order in status FILLED cannot be replaced'); };
+    cs._setDeps({ isProd: true, tradingClient: c, accountHash: 'h' });
+    const pos = mkPos('F7');
+    const row = { orderId: 'F7', kind: 'cover-rest', positionId: 'p1', status: 'working' };
+    const r = rec(pos, [row]);
+    const out = await cs.makeReplaceOrder(liveRun, r)('F7', { orderType: 'NET_DEBIT', price: 5, legs: [] }, { kind: 'cover-giveup', of: 'p1' });
+    ok(out.status === 'skipped:filled' && !out.cleared, `broker says FILLED: refused, nothing cleared (${JSON.stringify(out)})`);
+    ok(pos.pendingCover && pos.pendingCover.orderId === 'F7', 'broker says FILLED: pendingCover kept for the fill to book against');
+    ok(row.status === 'working' && row.brokerSaidFilledAt, 'broker says FILLED: the row is not marked dead');
+  }
+  // ── 8. any other replace error is unchanged: an error, nothing cleared ──
+  {
+    const c = client();
+    c.updateOrderById = async () => { throw new Error('429 - Too Many Requests'); };
+    cs._setDeps({ isProd: true, tradingClient: c, accountHash: 'h' });
+    const pos = mkPos('E8');
+    const r = rec(pos, [{ orderId: 'E8', kind: 'cover-rest', positionId: 'p1', status: 'working' }]);
+    const out = await cs.makeReplaceOrder(liveRun, r)('E8', { orderType: 'NET_DEBIT', price: 5, legs: [] }, { kind: 'cover-giveup', of: 'p1' });
+    ok(out.status === 'error' && pos.pendingCover, 'other replace errors: still an error, state kept');
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log('FAIL: threw ->', e && e.stack); process.exit(1); });
