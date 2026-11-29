@@ -23,12 +23,13 @@ const rows = Object.keys(daily).map((v) => {
   const cells = D.map((d) => (daily[v][d] == null ? '·' : daily[v][d] > 0 ? 'W' : daily[v][d] < 0 ? 'L' : '0'));
   const net = D.reduce((t, d) => t + (daily[v][d] || 0), 0);
   return { v, cells, net, w: cells.filter((c) => c === 'W').length, l: cells.filter((c) => c === 'L').length, n: cells.filter((c) => c !== '·').length };
-}).sort((a, b) => b.w - a.w || a.l - b.l || b.net - a.net || a.v.localeCompare(b.v));
+}).map((r) => ({ ...r, ratio: r.w + r.l ? r.w / (r.w + r.l) : 0 }))
+  .sort((a, b) => b.ratio - a.ratio || b.w - a.w || b.net - a.net || a.v.localeCompare(b.v));
 const usd = (n) => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString('en-US');
 const out = [`# Live W/L by day, ${FROM} .. ${TO}`, '', 'W = closed positive, L = closed negative, 0 = flat, · = not running that day.',
-  'ORDER: most winning days first; ties broken by fewer losing days, then by higher net $, then by name. Net $ = sum of the settled daily P&L over the days shown.', '',
-  `| strategy | W:L (net $) | ${D.map((d) => d.slice(5)).join(' | ')} |`, `|---|---|${D.map(() => ':-:').join('|')}|`];
-for (const r of rows) out.push(`| ${r.v} | ${r.w}:${r.l} (${usd(r.net)}) | ${r.cells.join(' | ')} |`);
+  'ORDER: win ratio W / (W + L) highest first, so strategies with fewer days of data rank fairly (flat 0 days and days not running are left out of the ratio); ties broken by more wins, then by higher net $, then by name. Net $ = sum of the settled daily P&L over the days shown.', '',
+  `| strategy | W:L (net $) | win % | ${D.map((d) => d.slice(5)).join(' | ')} |`, `|---|---|---|${D.map(() => ':-:').join('|')}|`];
+for (const r of rows) out.push(`| ${r.v} | ${r.w}:${r.l} (${usd(r.net)}) | ${Math.round(100 * r.ratio)}% | ${r.cells.join(' | ')} |`);
 // family similarity per width/shape: v0..v9 (+v9 feature twins) at the same suffix
 const fam = (v) => /^(v\d+[a-z]*)-(.*)$/.exec(v);
 const groups = {};
