@@ -18,7 +18,7 @@ E.attachSub1m(days, path.join(ROOT, 'signal-lab-data/raw-1m'));
 const oneMin = new Set(days.filter((d) => d.has1m).map((d) => d.date));
 
 function readCsv(tag) {
-  const rows = fs.readFileSync(path.join(DIR, `backtest-baselines-combined-${tag}.csv`), 'utf8').trim().split('\n').map((l) => l.split(','));
+  const rows = fs.readFileSync((fs.existsSync(path.join(ROOT, 'data/sweeps/cover-fill-closes-2026-11-28', `backtest-baselines-combined-${tag}.csv`)) ? path.join(ROOT, 'data/sweeps/cover-fill-closes-2026-11-28', `backtest-baselines-combined-${tag}.csv`) : path.join(DIR, `backtest-baselines-combined-${tag}.csv`)), 'utf8').trim().split('\n').map((l) => l.split(','));
   const head = rows[0].slice(1);
   const agg = {}, daily = {};
   for (const r of rows.slice(1)) {
