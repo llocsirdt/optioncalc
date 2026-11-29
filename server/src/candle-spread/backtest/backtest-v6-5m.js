@@ -1935,6 +1935,9 @@ function runDay5m(bars, signalFn, opts = {}) {
     // per-side held state (uncovered positions on each side) + legacy single heldDir for v4-v6.
     const heldBull = st.positions.some(p => p.side === 'bull' && !p.covered);
     const heldBear = st.positions.some(p => p.side === 'bear' && !p.covered);
+    // A STANCE NEEDS SOMETHING BEHIND IT (2026-11-29; live trader.js has the same rule): st.dir is set when a laddered
+    // open is PLACED, so one that expired or was cancelled unfilled left a stance with nothing held.
+    if (st.dir && st.dir !== 'none' && !st.positions.some((p) => p.side === st.dir) && !(st.pendingOpen && st.pendingOpen.side === st.dir)) st.dir = 'none';
     let sig = signalFn(A, i > 0 ? bars[i - 1].analysis : null, { heldDir: st.dir, heldBull, heldBear, isFifteen: bars[i].fifteen, directionality: directionalityAt(i) });
     // OPEN TREND BLOCK (opts.openTrendBlock = a trend-state definition; control arm 2026-10-07, live-ported 2026-10-19 for
     // the simulate-only v9ob family, trader.js deps.openTrendBlock): an open

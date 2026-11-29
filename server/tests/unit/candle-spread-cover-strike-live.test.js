@@ -108,6 +108,36 @@ const markOf = (legs, g) => r2(legs.reduce((a, l) => a + (l.side === 'long' ? 1 
     else ok(!dec.some((d) => d.action === 'cover-restrike'), 'k=2 is already best — nothing moves');
   }
 
+  // ── 3b. AFTER a range re-strike the 5-minute clock restarts (2026-11-29). The re-placed cover inherits the original
+  //        placedEpoch; without rangeCheckedAt riding the re-strike, every later 30 s pass re-struck again (41,177
+  //        re-strikes on 11-09..11-27, 28,664 within 65 s), and each one reset the 2-look fill dwell.
+  {
+    const pos = bull20();
+    const legs2 = T.coverLegsAtK(pos, 2, cfg20);
+    pos.pendingCover = { legs: legs2, sentLegs: legs2, target: r2(8.5 + 2 * 0.6), k: 2, rangePrem: 0.6, openCost: 9.5, minLock: 2,
+      orderId: 'r1', placedEpoch: 0, placedUnder: 30612 };
+    const st = { positions: [pos], realizedPnl: 0, cashDeployed: 0, lastCandleTime: '10/13 11:00', legLedger: {} };
+    const at = (S, ms) => ({ ...rangeDeps, getLeg: chainAt(S), placeOrder, cancelOrder, dryRun: true, underlying: S, nowMs: ms,
+      coverGiveUp: true, giveUpPoints: 100000 });   // the worker runs only with give-up or the ladder on; this give-up never fires
+    // find two prices whose best strikes differ, so a re-strike is wanted at each
+    const Ss = [30540, 30560, 30580, 30600, 30612, 30630, 30650, 30670];
+    const ks = Ss.map((S) => T.pickCoverK(pos, 8.5, cfg20, at(S, 0)));
+    const i = ks.findIndex((k) => k !== 2), j = ks.findIndex((k, n) => n !== i && k != null && k !== ks[i]);
+    ok(i >= 0 && j >= 0, `test setup: two prices with different best strikes (${ks.join(',')})`);
+    const dec = [];
+    await T.placeContinuousCovers(st, cfg20, at(Ss[i], 6 * 60000), dec, '10/13 11:06', Ss[i]);
+    await T.workRestingCovers(st, cfg20, dec, at(Ss[i], 6 * 60000), Ss[i]);
+    await T.placeContinuousCovers(st, cfg20, at(Ss[i], 6 * 60000), dec, '10/13 11:06', Ss[i]);
+    const first = dec.filter((d) => d.action === 'cover-restrike' && d.why === 'range').length;
+    ok(first === 1, `first range re-strike after 6 minutes (${first})`);
+    const d2 = [];
+    await T.workRestingCovers(st, cfg20, d2, at(Ss[j], 6.5 * 60000), Ss[j]);
+    ok(!d2.some((d) => d.action === 'cover-restrike' && d.why === 'range'), 'NOT again 30 s later, even though another strike is now best');
+    const d3 = [];
+    await T.workRestingCovers(st, cfg20, d3, at(Ss[j], 11.5 * 60000), Ss[j]);
+    ok(d3.some((d) => d.action === 'cover-restrike' && d.why === 'range'), 'but again once 5 minutes have passed since the last check');
+  }
+
   // ── 4. the ladder works in tent-equivalent terms ────────────────────────────────────────────────
   {
     const S = 30612, g = chainAt(S), pos = bull20();

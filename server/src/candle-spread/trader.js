@@ -488,7 +488,7 @@ async function placeRestingCover(pos, plan, cfg, deps, candleTime, decisions, no
     const c = rg.carry;
     if (c) { if (c.placedEpoch != null) pending.placedEpoch = c.placedEpoch; if (c.placedUnder != null) pending.placedUnder = c.placedUnder;
       if (c.ladderStep != null) pending.ladderStep = c.ladderStep; if (c.giveUp) pending.restruckForGiveUp = true;
-      if (c.kSince != null) pending.kSince = c.kSince; }
+      if (c.kSince != null) pending.kSince = c.kSince; if (c.rangeCheckedAt != null) pending.rangeCheckedAt = c.rangeCheckedAt; }
     delete pos.coverCarry;
   }
   pos.pendingCover.orderId = restOrderId;
@@ -2195,6 +2195,16 @@ async function processCandleClose(record, candle, priorCandle, deps) {
         }
       }
     }
+  }
+  // A STANCE NEEDS SOMETHING BEHIND IT (2026-11-29). st.direction is set when an open is PLACED and reset only by a cover
+  // signal, so an open that was cancelled or never filled left a stance with nothing held: the next opposite signal was
+  // refused as open-skip-conflict (149 times on 11-02..11-27 with nothing held) and the signal saw a held side it did
+  // not have. The stance stands while a FILLED position on that side exists (covered or not) or the open on that side is
+  // still working; otherwise it is 'none'. Same rule in runDay5m (st.dir).
+  if (st.direction && st.direction !== 'none'
+    && !st.positions.some((p) => p.side === st.direction && (p.filled === true || (p.filled === false && p.id === st.pendingOpenId && !p.cancelRequestedAt)))) {
+    decisions.push({ action: 'stance-cleared', was: st.direction, reason: 'no filled or working position on that side' });
+    st.direction = 'none';
   }
   if (ported) {
     const heldBull = st.positions.some(p => p.filled && p.side === 'bull' && !p.covered);
@@ -4756,8 +4766,10 @@ async function workRestingCovers(st, cfg, decisions, deps, underlying) {
         const eq = round2(pc.target - kNow * kPrem);
         const k2 = pickCoverK(pos, eq, cfg, deps);
         if (k2 != null && k2 !== kNow) {
+          // rangeCheckedAt rides the re-strike (2026-11-29): the new pendingCover inherits the ORIGINAL placedEpoch, so
+          // without it the "once per 5 minutes" test below fell back to that old time and re-struck every 30 s pass.
           await restrikeCover(st, pos, cfg, deps, decisions, { k: k2, eqTarget: eq, placedEpoch: pc.placedEpoch,
-            placedUnder: pc.placedUnder, ladderStep: pc.ladderStep }, 'range');
+            placedUnder: pc.placedUnder, ladderStep: pc.ladderStep, rangeCheckedAt: nowR }, 'range');
           continue;
         }
       }
