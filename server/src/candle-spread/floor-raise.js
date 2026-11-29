@@ -131,7 +131,17 @@ function structureQuoteSane(legs, mid, spot, { sigmaPts, minFrac = 0.35 } = {}) 
     const maxPay = Math.max(...[0, spot, ...ks].map((x) => payoff(legs, x, 1))) / 100;
     if (mid > maxPay + 0.05) return { ok: false, reason: `mid ${mid} above the most it can ever pay (${maxPay})` };
   }
-  const sd = openEnded ? (sigmaPts > 0 ? sigmaPts : 20) : Math.max(2 * (sigmaPts > 0 ? sigmaPts : 20), 40);
+  // PEAKED vs MONOTONE (2026-11-29). The wide sigma exists so a PEAKED shape (a fly / condor, whose payoff falls on
+  // both sides) is not over-valued. On a MONOTONE shape (a single leg or a vertical) it does the opposite: it fattens
+  // the tail the shape pays in and refuses fair OTM quotes (7,927 "far below its expected payoff" refusals on
+  // 11-09..11-27, 7,831 of them fully-OTM put verticals / naked long puts; a naked long put at $0.30 was refused at
+  // sigma 50 against an EV of 1.22). Monotone shapes use the honest sigma, like the open-ended ones above.
+  const lo = Math.min(...ks), hi = Math.max(...ks);
+  const pLo = payoff(legs, Math.max(0, lo - 1000), 1), pHi = payoff(legs, hi + 1000, 1);
+  const pMax = Math.max(...ks.map((x) => payoff(legs, x, 1)));
+  const peaked = pMax > pLo + 1e-9 && pMax > pHi + 1e-9;
+  const honest = sigmaPts > 0 ? sigmaPts : 20;
+  const sd = openEnded || !peaked ? honest : Math.max(2 * honest, 40);
   let w = 0, ev = 0;
   for (let x = spot - 4 * sd; x <= spot + 4 * sd; x += 2.5) {
     const z = (x - spot) / sd, p = Math.exp(-0.5 * z * z);

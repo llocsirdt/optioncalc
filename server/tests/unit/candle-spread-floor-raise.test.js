@@ -151,6 +151,11 @@ const fresh = () => ({ positions: JSON.parse(JSON.stringify(fx.book)), realizedP
     ok(!FR.structureQuoteSane([L('long', 'P', 100)], 150, 27000, {}).ok, 'a long put is still capped at its value at 0');
     ok(!FR.structureQuoteSane([L('long', 'C', 26900)], 0.10, 26895, { sigmaPts: 25 }).ok, 'a near-the-money naked call quoted at $0.10 is still a bad quote');
     ok(FR.structureQuoteSane([L('long', 'C', 31000), L('long', 'C', 31010)], 30, 31020, { sigmaPts: 20 }).ok, 'two long calls are open-ended too');
+    // 2026-11-29: monotone shapes (naked long put, OTM put vertical) use the honest sigma; a peaked fly keeps the wide one.
+    ok([50, 60, 80].every((sg) => FR.structureQuoteSane([L('long', 'P', 27410)], 0.30, 27596, { sigmaPts: sg }).ok), 'a naked long put 186 pts OTM at $0.30 passes at morning sigmas (50/60/80)');
+    ok(FR.structureQuoteSane([L('long', 'P', 27410), L('short', 'P', 27400)], 0.15, 27596, { sigmaPts: 80 }).ok, 'an OTM 10-wide put vertical at $0.15 passes at sigma 80');
+    ok(!FR.structureQuoteSane([L('long', 'P', 27600)], 0.10, 27596, { sigmaPts: 30 }).ok, 'an at-the-money long put quoted at $0.10 is still a bad quote');
+    ok(!FR.structureQuoteSane(badCondor, 0.65, 30990, { sigmaPts: 25 }).ok && [8, 15, 25].every((sg) => FR.structureQuoteSane(userFly, 2.93, 31076, { sigmaPts: sg }).ok), 'peaked shapes unchanged: the stale condor is refused, the user fly passes');
   }
 
   // ── live settings win over the sealed record (mid-session rollout and kill switch) ──────────────
