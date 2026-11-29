@@ -2219,6 +2219,16 @@ async function openPriceBar(priceSymbol, T, now = Date.now()) {
   return b && b.close > 0 ? b : null;
 }
 
+// THE 5m PRICE BAR FOR MARK T from NDX's raw 1m (fresh REST each call): candles labelled T-5m .. T-1m. Null when the
+// T-1m candle (the one that closes at T) is not there yet. A forming candle labelled >= T is ignored.
+async function priceBarFrom1m(priceSymbol, T) {
+  const bars = (await DEPS.getRaw1m(priceSymbol, { days: 1, rth: true })) || [];
+  const win = bars.filter((c) => c && c.datetime >= T - STEP_MS && c.datetime < T && c.close > 0).sort((a, b) => a.datetime - b.datetime);
+  if (!win.length || win[win.length - 1].datetime !== T - 60000) return null;
+  return { open: win[0].open, high: Math.max(...win.map((c) => c.high)), low: Math.min(...win.map((c) => c.low)),
+    close: win[win.length - 1].close, from: '1m', n1m: win.length };
+}
+
 // Find the just-closed candle (and its prior) from newest-first candles of the given period.
 // A candle is "closed" when its open time + periodMs <= now. NOTE: assumes candle.datetime is the
 // candle's OPEN time in epoch ms — verify against live Schwab data when enabling.
@@ -2568,12 +2578,17 @@ async function processGroup(runs, kind) {
     underlying = ob.close;
     priceBar = { open: ob.open, high: ob.high, low: ob.low, close: ob.close, from: 'first-1m' };
   } else if (signalSymbol !== priceSymbol) {
+    // THE PRICE BAR COMES FROM NDX's OWN COMPLETED 1m CANDLES (2026-11-29). It used to be the "just closed" 5m bar of
+    // the candle-analyzer, whose base cache is built once and never refreshed: a bar cached while still forming kept
+    // its partial close, and strikes were centred off it (10-16 09:40 +79 pts, 11-27 09:40 +77 pts, 11-06 12:35 +34
+    // pts against the real bar). The bar for mark T is the five 1m candles labelled [T-5m, T); the last one
+    // (T-1m, closed at T) must be present, else the tick is pending and retries. Same bar the backtest's dual dataset
+    // is built from (1m resampled to 5m).
     try {
-      const pxAnalysis = await DEPS.analyzeCandles(priceSymbol, { timeframe: '5m' });
-      const px = pickJustClosed(pxAnalysis?.candleData?.['5m']?.candles || [], STEP_MS);
-      if (!px.candle) return { pending: 'price-candle-not-available' };
-      underlying = px.candle.close;
-      priceBar = { open: px.candle.open, high: px.candle.high, low: px.candle.low, close: px.candle.close };
+      const pb = await priceBarFrom1m(priceSymbol, T);
+      if (!pb) return { pending: 'price-candle-not-available' };
+      underlying = pb.close;
+      priceBar = pb;
     } catch (e) { console.error('[candle-spread] price fetch failed:', e && e.message); return { pending: 'price-fetch-failed' }; }
   }
   if (!(underlying > 0)) return { pending: 'no-underlying' };
@@ -4318,6 +4333,7 @@ module.exports = {
   // WRITER SERIALIZATION (2026-11-29 test hook): read / set the three busy flags and drive attemptTick directly.
   _busy: { get: () => ({ tickBusy, workBusy, pollBusy }), set: (o) => { if ('workBusy' in o) workBusy = o.workBusy; if ('pollBusy' in o) pollBusy = o.pollBusy; if ('tickBusy' in o) tickBusy = o.tickBusy; } },
   _attemptTick: (kind, retries) => attemptTick(kind, retries),
+  _priceBarFrom1m: (sym, T) => priceBarFrom1m(sym, T),
   // LIVE-ENGINE DAY REPLAY (scripts/candle-spread/replay-live-day.js, 2026-11-06): the replay drives the SAME tick,
   // sub-bar worker and settlement the scheduler does, under a faked clock and file-backed DEPS. Export only — nothing
   // here changes what the live engine does.
