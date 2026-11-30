@@ -4,9 +4,19 @@
 lifecycle, and a re-check of every older backlog. Evidence comes from the prod archive for 11-09..11-27 (2,100 run
 files). I verified the items marked **verified** in the code myself; the rest carry the reviewers' archive evidence.
 
-## Status of fixes
-- **Fixed:** `structureQuoteSane` naked long calls (7a45c98) and monotone shapes (f6a4e47); replace refused on a dead
-  order (cd56117).
+## Status of fixes (end of 2026-11-29)
+- **Fixed:**
+  - #1, #5: 921274f.
+  - #6, #7, #10, #11, #13: d3a6302.
+  - #8: 28d9277.
+  - #9: 09df519.
+  - #12: ccccea2 (validated mark, 8-minute walk, 30-minute backstop; recheck off, 1603dd4).
+  - #3, chain-monotonic tolerance $0.50: 1603dd4.
+  - `structureQuoteSane`: 7a45c98, f6a4e47.
+  - Replace on a dead order: cd56117.
+- **Measured and kept:** #2 the neighbour check (18% confirmed vs a 61% baseline) and #4 parity-fair (34%), in
+  `data/analysis/cover-badquote-vs-next-2026-11-09_11-27.md`.
+- **Still open:** #14 leads, early close, the stuck NDX feed, and the lower-priority list.
 - **Deploy plan (user, 11-29):** no deploy until every fix below is in, together with the roster trim and the
   ndx-research strategies.
 
