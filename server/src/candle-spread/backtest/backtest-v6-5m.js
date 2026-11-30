@@ -1809,7 +1809,7 @@ function runDay5m(bars, signalFn, opts = {}) {
     // STALENESS RECHECK (live raiseFloor recheck mode): score ONLY the working raise, at its current model price, against
     // the current book with the planner's own gates. False = the book no longer wants it.
     const frStillWanted = (w) => {
-      if (opts.floorRaiseRecheck === false) return true;   // live cfg.floorRaiseRecheck
+      if (opts.floorRaiseRecheck !== true) return true;   // live cfg.floorRaiseRecheck (off by default, user 2026-11-29)
       const ivAtmF = typeof iv === 'function' ? iv('C', S) : iv;
       const bw = S * ivAtmF * Math.sqrt(tau) * frSigmas;
       if (!(bw > 0)) return true;

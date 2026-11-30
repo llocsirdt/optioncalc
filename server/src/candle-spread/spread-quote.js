@@ -349,8 +349,14 @@ function parityDeviation(lo, hi, getLeg, opts) {
  * ABSTAINS (true) wherever a neighbour is simply not quoted, so a thin chain is never mistaken for a
  * broken one.
  */
-function chainMonotonic(legs, getLeg, incr) {
+// TOLERANCE (2026-11-29, user): an inversion of up to $0.50 is quote noise, not a broken chain. Measured on 11-09..11-27
+// against the same cover's next clean look: refusals on inversions <= $0.50 were confirmed real 57-83% of the time
+// (677 refusals; a look that passed every check is confirmed 61%), those over $1.00 only 5%. The 09-16 breakage this
+// check exists for was dollars wide. opts.tol overrides; 0 restores the strict rule.
+const MONOTONIC_TOL = 0.50;
+function chainMonotonic(legs, getLeg, incr, opts) {
   const step = incr || 10;
+  const tol = opts && opts.tol != null ? opts.tol : MONOTONIC_TOL;
   const violations = [];
   for (const l of legs || []) {
     if (l.strike == null || !l.type) continue;
@@ -362,7 +368,7 @@ function chainMonotonic(legs, getLeg, incr) {
       if (!nb || nb.mid == null) continue;                       // not quoted -> abstain, do not accuse
       // A call is worth MORE at the lower strike; a put is worth more at the higher one.
       const cheaperSide = l.type === 'C' ? (dir > 0) : (dir < 0);
-      const ok = cheaperSide ? nb.mid <= here.mid : nb.mid >= here.mid;
+      const ok = cheaperSide ? nb.mid <= here.mid + tol : nb.mid >= here.mid - tol;
       if (!ok) violations.push({ type: l.type, at: l.strike, mid: here.mid, neighbour: k, neighbourMid: nb.mid });
     }
   }

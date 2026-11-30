@@ -4270,7 +4270,9 @@ function bookSigOf(st) {
 // (backtest, 92 days) — the planner buys what just clears its bar. A raise is re-judged when an open, cover or hedge
 // has filled since it was placed (or last re-judged), with the keep-bar (ratio >= 1, risk gates in full).
 async function recheckWorkingRaises(st, cfg, deps, decisions, candleTime, sig) {
-  if (!cfg || cfg.floorRaise !== true || cfg.floorRaiseRecheck === false || !deps || !deps.A) return 0;
+  // OFF BY DEFAULT (user, 2026-11-29): on the 92 1m days the recheck lowered locked-floor days on v7-10 / v9-20 and
+  // deepened v9-40's worst day by $1.3k against the 30-minute backstop alone. Kept behind cfg.floorRaiseRecheck: true.
+  if (!cfg || cfg.floorRaise !== true || cfg.floorRaiseRecheck !== true || !deps || !deps.A) return 0;
   let n = 0;
   const sigNow = bookSigOf(st);
   for (const pos of st.positions || []) {

@@ -14,7 +14,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } 
 const strikeMap = new Map(fx.strikes.map((s) => [s.strike, s]));
 const getLeg = (t, k) => { const s = strikeMap.get(k); const q = s && s[t === 'C' ? 'call' : 'put']; return q && q.mid != null ? { ...q, symbol: `NDX_${t}${k}` } : null; };
 const A = { '15m': { bbupper: fx.underlying * 1.003, bblower: fx.underlying * 0.997, close: fx.underlying } };
-const cfg = { floorRaise: true, floorRaiseMinRatio: 2, spreadWidth: 10, strikeIncrement: 10, tickIncrement: 0.05, quantity: 1 };
+const cfg = { floorRaise: true, floorRaiseMinRatio: 2, spreadWidth: 10, strikeIncrement: 10, tickIncrement: 0.05, quantity: 1, floorRaiseRecheck: true };
 const fresh = () => ({ positions: JSON.parse(JSON.stringify(fx.book)), realizedPnl: 0, cashDeployed: 0 });
 const t0 = Date.parse(fx.time);
 const deps = (now) => ({ getLeg, underlying: fx.underlying, A, nowMs: now, strikeIncrement: 10, placeOrder: async () => ({ orderId: 'x' }) });
@@ -72,6 +72,12 @@ const working = (st) => st.positions.filter((p) => p.filled === false && p.pendi
     ok(all.length && all.every((h) => h.quotedMid <= h.directMid + 1e-9 && (h.parityMid == null || h.parityMid <= 0 || Math.abs(h.quotedMid - Math.min(h.directMid, h.parityMid)) < 0.011)),
       `the raise is judged at min(direct, parity) (${all.map((h) => `${h.directMid}/${h.parityMid}->${h.quotedMid}`).join(' ')})`);
     ok(all.some((h) => h.parityMid != null && h.parityMid < h.directMid), 'on this real chain parity lowered at least one hedge price');
+  }
+  // the recheck is OFF unless asked for (user, 2026-11-29): the 30-minute backstop alone
+  {
+    const st = fresh(); await T.raiseFloor(st, cfg, deps(t0), [], '10/05 15:35');
+    st.positions = st.positions.filter((p) => p.filled === false);
+    ok(await T.recheckWorkingRaises(st, { ...cfg, floorRaiseRecheck: undefined }, deps(t0 + 120000), [], '10/05 15:37') === 0, 'recheck off by default: nothing is marked stale');
   }
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
