@@ -10,8 +10,21 @@ const candleAnalysisCollapseState = {
   'candle-analysis-1m': true,   // default collapsed
   'candle-analysis-5m': true,   // default collapsed
   'candle-analysis-15m': true,  // default collapsed
-  'candle-analysis-60m': true   // default collapsed
+  'candle-analysis-60m': true,  // default collapsed
+  'candle-analysis-aggregated': true  // default collapsed
 };
+
+/**
+ * Collapsed (true) or open (false) for a drawer that is about to be re-rendered: the live DOM wins over the saved
+ * state, so a refresh never changes what the user left open or closed.
+ * @param {string} divId
+ * @returns {boolean}
+ */
+function candleDrawerCollapsed(divId) {
+  const existingDetails = document.getElementById(`${divId}-details`);
+  if (existingDetails) candleAnalysisCollapseState[divId] = existingDetails.style.display === 'none';
+  return candleAnalysisCollapseState[divId] !== false;
+}
 
 /**
  * Get the API base URL (evaluates PROXY_URL at runtime)
@@ -330,16 +343,8 @@ function displayCandleAnalysis(divId, candleData, timeframe) {
   const backgroundColor = getTrendBackgroundColor(trendScore);
   const borderColor = getBBBorderColor(bbScore);
   
-  // Preserve the current collapse state by checking the actual DOM
-  const existingDetails = document.getElementById(`${divId}-details`);
-  let currentState = candleAnalysisCollapseState[divId]; // default to saved state
-  
-  // If element exists, use its actual display state
-  if (existingDetails) {
-    currentState = existingDetails.style.display === 'none';
-    // Update saved state to match reality
-    candleAnalysisCollapseState[divId] = currentState;
-  }
+  // Preserve the current collapse state across refreshes
+  const currentState = candleDrawerCollapsed(divId);
   
   const html = `
     <div class="candle-analysis-container">
@@ -408,6 +413,8 @@ function displayAggregatedAnalysis(divId, aggregatedData) {
   
   const candles = aggregatedData.candles;
   const recentCandles = candles.slice(0, 500); // Show most recent 500
+  // Preserve the open/closed state across refreshes (it used to re-render closed every time)
+  const collapsed = candleDrawerCollapsed(divId);
   
   // Build table rows
   let tableRows = '';
@@ -449,12 +456,12 @@ function displayAggregatedAnalysis(divId, aggregatedData) {
     <div class="candle-analysis-container">
       <div class="candle-analysis-compact" style="background-color: #f5f5f5; border: 2px solid #999;">
         <div class="candle-header-row">
-          <button id="${divId}-toggle" class="collapse-toggle" onclick="toggleCandleAnalysis('${divId}')" title="Toggle details">▼</button>
+          <button id="${divId}-toggle" class="collapse-toggle" onclick="toggleCandleAnalysis('${divId}')" title="Toggle details">${collapsed ? '▼' : '▲'}</button>
           <span class="timeframe-label" style="font-weight: bold;">Aggregated Analysis (1m + 5m + 15m)</span>
           <span style="font-size: 10px; color: #666;">${recentCandles.length} candles</span>
         </div>
       </div>
-      <div id="${divId}-details" class="candle-details" style="display: none;">
+      <div id="${divId}-details" class="candle-details" style="display: ${collapsed ? 'none' : 'block'};">
         <table class="candle-table">
           <thead>
             <tr>
