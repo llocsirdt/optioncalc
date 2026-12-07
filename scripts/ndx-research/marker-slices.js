@@ -36,20 +36,8 @@ function transition(c1Green, hourGreen, hourMovePct) {
   const t = `${c1Green ? 'G' : 'R'}>${hourGreen ? 'G' : 'R'}`;
   return c1Green === hourGreen ? `${t} persisted` : `${t} ${Math.abs(hourMovePct) >= 0.20 ? 'decisive flip' : 'marginal flip'}`;
 }
-module.exports = { targetOf, targetBucket, transition };
-if (require.main !== module) return;
-
 const { loadNDX } = require('./load');
 const DT = require('./daytype-features');
-const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i < 0 ? d : process.argv[i + 1]; };
-const SPLIT = arg('split', '2023-01-01'), WPTS = +arg('w', 20), WF = WPTS / 26000, DOLLARS = WPTS * 100;
-const OUT = path.join(__dirname, '..', '..', 'data', 'analysis', 'ndx-research', `marker-slices-ndx${WPTS === 20 ? '' : `-w${WPTS}`}.md`);
-
-const ndx = loadNDX(), dayBy = new Map(ndx.map((d) => [d.d, d]));
-const rows = DT.buildRows(ndx), isTrain = (r) => r.d < SPLIT;
-DT.applyQuantiles(rows, isTrain);
-const tbl = F.buildTables(rows.filter(isTrain).map((r) => r.f0), ndx);
-for (const r of rows) { const d = dayBy.get(r.d); r.r1130 = F.rung(d, r.f0, tbl, 685); r.r1200 = F.rung(d, r.f0, tbl, 715); }
 const rungKey = (r, g) => (g ? `${r.f0.lean > 0 ? 'G' : 'R'}:${g}` : null);
 const MARK = [
   { id: '09:31', read: 'prior-close band zone', key: (r) => r.f0.zp, tab: 'open' },
@@ -64,10 +52,18 @@ const MARK = [
   { id: '15:00', read: 'first-hour cell', key: (r) => r.f0.hcell, tab: 'hour' },
   { id: '15:30', read: 'first-hour cell', key: (r) => r.f0.hcell, tab: 'hour' },
 ];
+// ---------- one record per day x marker ----------
+// Everything fitted (quantile cuts, the handoff medians, the ladder levels) comes from the days before `split`.
+// Returns { rows, REC: { markerId: [record] }, MARK, tbl, isTrain }. record.bull = the bull spread's result in widths.
+function buildRecords(split = '2023-01-01', wpts = 20) {
+const WF = wpts / 26000;
+const ndx = loadNDX(), dayBy = new Map(ndx.map((d) => [d.d, d]));
+const rows = DT.buildRows(ndx), isTrain = (r) => r.d < split;
+DT.applyQuantiles(rows, isTrain);
+const tbl = F.buildTables(rows.filter(isTrain).map((r) => r.f0), ndx);
+for (const r of rows) { const d = dayBy.get(r.d); r.r1130 = F.rung(d, r.f0, tbl, 685); r.r1200 = F.rung(d, r.f0, tbl, 715); }
 // second-candle body terciles (training cuts)
 const c2cut = (() => { const v = rows.filter(isTrain).map((r) => (r.f0.c2 - r.f0.c1) / r.sigDay).sort((a, b) => a - b); return [v[Math.floor(v.length / 3)], v[Math.floor(2 * v.length / 3)]]; })();
-
-// ---------- one record per day x marker ----------
 const REC = {};
 for (const mk of MARK) {
   const cpm = DT.CPS.find((c) => c.id === mk.id).m, list = REC[mk.id] = [];
@@ -84,10 +80,38 @@ for (const mk of MARK) {
     if (cpm >= 630) { B.firstHour = r.f0.hcell; B.transition = transition(r.f0.cell.startsWith('green'), r.f0.hcell.startsWith('green'), (r.f0.hour / r.f0.o - 1) * 100); }
     const side = cpm === 570 ? (['.5-.75', '.75-1', '>1'].includes(r.st.openZ) ? 'above' : 'below') : c.ft.vsMid;
     const state = cpm === 570 ? `open ${side} midline` : `${side} midline, ${c.ft.color} so far`;
-    list.push({ r, train: isTrain(r), bull, up: r.settle > E, key, T, dir, dist, B, state,
+    list.push({ r, train: isTrain(r), bull, up: r.settle > E, key, T, dir, dist, B, state, E, m: cpm,
       half: dir ? dir * (r.settle - (E + T) / 2) > 0 : null, reach: dir ? dir * (r.settle - T) >= 0 : null });
   }
 }
+return { rows, REC, MARK, tbl, isTrain };
+}
+
+// Every "A and B" slice of one marker's records. A = nothing, one value of the marker's read, or the
+// side-of-midline/colour state; B = one bucket of any other detail. Slices where B adds nothing to A (>90% of A's
+// days) are dropped. Returns [{ name, match(record), members, parent }].
+function slicesOf(list, mk) {
+  const A = [['', () => true]];
+  for (const k of new Set(list.map((x) => x.key).filter((k) => k != null))) A.push([`${mk.read} = ${k}`, (x) => x.key === k]);
+  // the state is the same set of days as a read value at 09:46 and 10:31 (cell = side x colour): list it once
+  const sig = (f) => list.filter(f).map((x) => x.r.d).join(), seen = new Set(A.slice(1).map(([, f]) => sig(f)));
+  for (const s of new Set(list.map((x) => x.state))) { const f = (x) => x.state === s; if (!seen.has(sig(f))) A.push([s, f]); }
+  const feats = new Map(); for (const x of list) for (const [f, v] of Object.entries(x.B)) { if (v == null) continue; const k = `${f}=${v}`; if (!feats.has(k)) feats.set(k, { f, v, l: [] }); feats.get(k).l.push(x); }
+  const out = [];
+  for (const [an, af] of A) { const pa = an ? list.filter(af) : null;
+    for (const [bk, b] of feats) { const o = an ? b.l.filter(af) : b.l; if (!o.length || (an && o.length > 0.9 * pa.length)) continue;
+      out.push({ name: an ? `${an} AND ${bk}` : bk, match: (x) => x.B[b.f] === b.v && af(x), members: o, parent: pa }); } }
+  return out;
+}
+const tstat = (v) => { const n = v.length, m = v.reduce((s, x) => s + x, 0) / n, sd = Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / Math.max(1, n - 1)); return sd > 0 ? m / (sd / Math.sqrt(n)) : 0; };
+
+module.exports = { targetOf, targetBucket, transition, buildRecords, slicesOf, tstat, MARK };
+if (require.main !== module) return;
+
+const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i < 0 ? d : process.argv[i + 1]; };
+const SPLIT = arg('split', '2023-01-01'), WPTS = +arg('w', 20), DOLLARS = WPTS * 100;
+const OUT = path.join(__dirname, '..', '..', 'data', 'analysis', 'ndx-research', `marker-slices-ndx${WPTS === 20 ? '' : `-w${WPTS}`}.md`);
+const { rows, REC, tbl } = buildRecords(SPLIT, WPTS);
 
 // ---------- reporting helpers ----------
 const money = (x) => (x == null || Number.isNaN(x) ? '—' : (x < 0 ? '-$' : '$') + Math.abs(Math.round(x)).toLocaleString('en-US'));
@@ -158,30 +182,20 @@ L.push('');
 
 // ---------- 5/6. slices ----------
 const PERIODS = [['2016-19', (r) => r.year <= 2019], ['2020-22', (r) => r.year >= 2020 && r.year <= 2022], ['2023-24', (r) => r.year >= 2023 && r.year <= 2024], ['2025-26', (r) => r.year >= 2025]];
-const tstat = (v) => { const n = v.length, m = mean(v), sd = Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / Math.max(1, n - 1)); return sd > 0 ? m / (sd / Math.sqrt(n)) : 0; };
 const agg = [], lists = {};
 for (const mk of MARK) {
-  const list = REC[mk.id], found = lists[mk.id] = []; let tested = 0;
-  const A = [['', () => true]];
-  for (const k of new Set(list.map((x) => x.key).filter((k) => k != null))) A.push([`${mk.read} = ${k}`, (x) => x.key === k]);
-  // the state is the same set of days as a read value at 09:46 and 10:31 (cell = side x colour): list it once
-  const sig = (f) => list.filter(f).map((x) => x.r.d).join(), seen = new Set(A.slice(1).map(([, f]) => sig(f)));
-  for (const s of new Set(list.map((x) => x.state))) { const f = (x) => x.state === s; if (!seen.has(sig(f))) A.push([s, f]); }
-  const feats = new Map(); for (const x of list) for (const [f, v] of Object.entries(x.B)) { if (v == null) continue; const k = `${f}=${v}`; if (!feats.has(k)) feats.set(k, []); feats.get(k).push(x); }
-  for (const [an, af] of A) {
-    const pa = list.filter(af), paTr = pa.filter((x) => x.train), paTe = pa.filter((x) => !x.train);
-    for (const [bk, bl] of feats) {
-      const o = an ? bl.filter(af) : bl, tr = o.filter((x) => x.train), te = o.filter((x) => !x.train);
-      if (tr.length < 60 || (an && o.length > 0.9 * pa.length)) continue;           // too small, or B adds nothing to A
-      tested++;
-      const mTr = mean(tr.map((x) => x.bull)), side = Math.sign(mTr) || 1, t = tstat(tr.map((x) => side * x.bull));
-      if (Math.abs(mTr) < 0.05 || t < 2) continue;
-      const mTe = mean(te.map((x) => side * x.bull)), tTe = te.length >= 30 ? tstat(te.map((x) => side * x.bull)) : null;
-      const per = PERIODS.map(([, f]) => { const p = o.filter((x) => f(x.r)); return p.length >= 10 ? { n: p.length, w: mean(p.map((x) => +(side * x.bull > 0))) } : { n: p.length, w: null }; });
-      const be = side > 0 ? (mk.id < '12:00' ? 0.53 : 0.515) : (mk.id < '12:00' ? 0.47 : 0.485);
-      found.push({ name: an ? `${an} AND ${bk}` : bk, side, nTr: tr.length, nTe: te.length, wTr: mean(tr.map((x) => +(side * x.bull > 0))), wTe: mean(te.map((x) => +(side * x.bull > 0))), mTr: side * mTr, mTe, tTe,
-        parentTr: an ? mean(paTr.map((x) => +(side * x.bull > 0))) : null, parentTe: an ? mean(paTe.map((x) => +(side * x.bull > 0))) : null, per, allPer: per.every((p) => p.w != null && p.w > be), conf: tTe != null && tTe >= 1.645 });
-    }
+  const found = lists[mk.id] = []; let tested = 0;
+  for (const sl of slicesOf(REC[mk.id], mk)) {
+    const o = sl.members, tr = o.filter((x) => x.train), te = o.filter((x) => !x.train);
+    if (tr.length < 60) continue;
+    tested++;
+    const mTr = mean(tr.map((x) => x.bull)), side = Math.sign(mTr) || 1, t = tstat(tr.map((x) => side * x.bull));
+    if (Math.abs(mTr) < 0.05 || t < 2) continue;
+    const mTe = mean(te.map((x) => side * x.bull)), tTe = te.length >= 30 ? tstat(te.map((x) => side * x.bull)) : null;
+    const per = PERIODS.map(([, f]) => { const p = o.filter((x) => f(x.r)); return p.length >= 10 ? { n: p.length, w: mean(p.map((x) => +(side * x.bull > 0))) } : { n: p.length, w: null }; });
+    const be = side > 0 ? (mk.id < '12:00' ? 0.53 : 0.515) : (mk.id < '12:00' ? 0.47 : 0.485), pa = sl.parent;
+    found.push({ name: sl.name, side, nTr: tr.length, nTe: te.length, wTr: mean(tr.map((x) => +(side * x.bull > 0))), wTe: mean(te.map((x) => +(side * x.bull > 0))), mTr: side * mTr, mTe, tTe,
+      parentTr: pa ? mean(pa.filter((x) => x.train).map((x) => +(side * x.bull > 0))) : null, parentTe: pa ? mean(pa.filter((x) => !x.train).map((x) => +(side * x.bull > 0))) : null, per, allPer: per.every((p) => p.w != null && p.w > be), conf: tTe != null && tTe >= 1.645 });
   }
   const sc = found.filter((s) => s.tTe != null);
   agg.push({ id: mk.id, tested, sel: found.length, scored: sc.length, mTr: mean(sc.map((s) => s.mTr)), mTe: mean(sc.map((s) => s.mTe)), pos: mean(sc.map((s) => +(s.mTe > 0))), conf: sc.filter((s) => s.conf).length, bull: found.filter((s) => s.side > 0).length });
