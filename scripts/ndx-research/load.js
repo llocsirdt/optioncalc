@@ -96,4 +96,4 @@ function loadNQ() {
   return finishDays(by5, (d, bars) => bars[bars.length - 1].c);
 }
 
-module.exports = { loadNDX, loadNQ, utcToEt, agg5 };
+module.exports = { loadNDX, loadNQ, utcToEt, agg5, finishDays };
