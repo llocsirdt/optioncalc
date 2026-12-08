@@ -148,6 +148,7 @@ function skewMultAt(z) {
 const volFn = iv => (typeof iv === 'function' ? iv : () => iv);
 const FR = require('../floor-raise');     // shared floor-raise planner (live trader uses the same module)
 const NCM = require('../natural-cover');   // v12 / v13 natural-cover decisions (shared with the live trader)
+const SRM = require('../signals/state-rule');   // v30-v32 state rule: the day context builder (shared with the live trader)
 const GC = require('../giveup-candle');   // candle give-up trigger (live trader uses the same module)
 const TF = require('../trend-floor');     // trend-side floor (live trader uses the same module)
 
@@ -1994,7 +1995,12 @@ function runDay5m(bars, signalFn, opts = {}) {
     // A STANCE NEEDS SOMETHING BEHIND IT (2026-11-29; live trader.js has the same rule): st.dir is set when a laddered
     // open is PLACED, so one that expired or was cancelled unfilled left a stance with nothing held.
     if (st.dir && st.dir !== 'none' && !st.positions.some((p) => p.side === st.dir) && !(st.pendingOpen && st.pendingOpen.side === st.dir)) st.dir = 'none';
-    let sig = signalFn(A, i > 0 ? bars[i - 1].analysis : null, { heldDir: st.dir, heldBull, heldBear, isFifteen: bars[i].fifteen, directionality: directionalityAt(i) });
+    // STATE RULE (opts.stateRule; v30-v32): the signal's day context — the caller's daily stats (opts.stateDaily: the 20
+    // sessions before this day) + today's completed regular 5m candles of the signal series + this mark. The same
+    // object the live trader passes (index.stateContext); without stateDaily the signal reports no context and opens nothing.
+    const stateCtx = opts.stateRule ? (opts.stateDaily ? { daily: opts.stateDaily, bars: SRM.barsFromDayBars(bars, i), markMin: etMinute(bars[i].dt) } : { error: 'no daily history supplied (opts.stateDaily)' }) : undefined;
+    let sig = signalFn(A, i > 0 ? bars[i - 1].analysis : null, { heldDir: st.dir, heldBull, heldBear, isFifteen: bars[i].fifteen, directionality: directionalityAt(i),
+      ...(stateCtx !== undefined ? { state: stateCtx } : {}) });
     // OPEN TREND BLOCK (opts.openTrendBlock = a trend-state definition; control arm 2026-10-07, live-ported 2026-10-19 for
     // the simulate-only v9ob family, trader.js deps.openTrendBlock): an open
     // AGAINST the trend is dropped (its cover side still acts). The attribution study says counter-trend opens

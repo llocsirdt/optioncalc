@@ -42,10 +42,14 @@ verbatim from `server/src/candle-spread/backtest-baselines.csv`.
 | **[v13](v13.md)** | v12 + continuous cover once a position is 30 min old | v12's | C1 after 30 min (C13) | `natural:'v13'`, `coverAfterMin 30` | **Simulate-only** |
 | **[v20](v20.md)** | BB fade, opens only, held to the settle | O13: 5m close beyond BOTH 15m and 60m bands, faded | none | opens-only, strikes = v9 placement | **Simulate-only** |
 | **[v21](v21.md)** | v20 with the strike chosen by price (closest to f × W) | O13 | none | `openPriceTarget` 0.50/0.55/0.60 | **Simulate-only** |
+| **[v30](v30.md)** | State rule + persistence, opens only, held to the settle | /NQ above the daily midline AND green -> bull; at/below AND red -> bear; at 10:30 / 11:30 / 13:00, only if the same state held at the marker before | none | `stateRule:'persist3'`, centred strikes | **Simulate-only** (2026-12-07) |
+| **[v31](v31.md)** | The plain state rule at seven markers (control for v30 / v32) | the same state at 09:45 / 10:00 / 10:30 / 11:00 / 11:30 / 12:00 / 13:00 | none | `stateRule:'plain7'`, centred strikes | **Simulate-only** (2026-12-07) |
+| **[v32](v32.md)** | The state rule only when a second fact agrees (four themes) | v31's markers; bull after a down close, dip after a green-above first hour, big gap up; bear with a clean downtrend | none | `stateRule:'themes7'`, centred strikes | **Simulate-only** (2026-12-07) |
 
 Shapes per family: `-10/-20/-40` (governed), `-W-unc` (uncapped twin, diagnostic), `-20-cATM/-40-cATM` (centred
 strikes; not on v21; v20 also has `-20-cATM-unc/-40-cATM-unc`), and `-f50/-f55/-f60` on v21. Source: `index.js` `FAMILIES`, `buildFeatureFamilies`,
-`buildNaturalFamilies`, `buildOpensOnlyFamilies`.
+`buildNaturalFamilies`, `buildOpensOnlyFamilies`, `buildStateFamilies`. v30 / v31 / v32 exist as `-10/-20/-40` and `-W-unc` only:
+they are centred on the price at every width, so there is no separate `-cATM` shape (166 live variants since 2026-12-07).
 
 **Reopen after a quick cover (signals.md E2)** is on for every v0–v9 variant at every width, `-unc` and `-cATM`
 included, and v9sg/v9ob inherit it from v9 (2026-11-06; until then v7-10, v8 and v9 only). Not on v12/v13/v20/v21.

@@ -80,10 +80,21 @@ for (const v of runs) for (const k of Object.keys(v)) {
   if (!declared.has(k)) declared.set(k, new Set());
   declared.get(k).add(v.variant);
 }
+// READ OUTSIDE THE SCANNED FILES. The scan covers the top-level consumers only, and index.js is excluded because it
+// declares every field. A field whose readers are index.js itself and a file in a subdirectory would be reported
+// inert while it decides behaviour. Each entry names the files that read it, and the claim is CHECKED: every named file
+// must use the field as a property read (`.field`), or the entry is ignored and the field is reported inert after all.
+//   stateRule (v30-v32, 2026-12-07): index.processGroup builds the signal's day context for runs that carry it, and
+//   runDay5m does the same in the backtest; the trader never needs it (the run's signalFn IS the rule).
+const READ_ELSEWHERE = { stateRule: ['index.js', path.join('backtest', 'backtest-v6-5m.js')] };
+const readElsewhere = (k) => {
+  const files = READ_ELSEWHERE[k];
+  return !!files && files.every((f) => { try { return new RegExp(`\\.${k}\\b`).test(fs.readFileSync(path.join(SRC, f), 'utf8')); } catch (e) { return false; } });
+};
 const inert = [];
 for (const [k, who] of declared) {
   // A field is read if the consumer sources mention it at all (cfg.k, opts.k, destructured, or quoted).
-  if (new RegExp(`\\b${k}\\b`).test(BODY)) continue;
+  if (new RegExp(`\\b${k}\\b`).test(BODY) || readElsewhere(k)) continue;
   inert.push({ field: k, n: who.size, sample: [...who].slice(0, 4) });
 }
 

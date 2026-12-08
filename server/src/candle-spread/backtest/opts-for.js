@@ -111,6 +111,9 @@ function optsFor(v, env) {
   for (const k of ['touchCover', 'touchTarget', 'touchFilter', 'touchAnyTime', 'touchMinDist', 'touchMaxDist', 'stackGate', 'stackScope',
     'natural', 'perPositionCovers', 'addGate', 'maxAdds', 'revTouch', 'revWindowMin', 'revRun', 'revStrike', 'jumpGuard', 'guardMult', 'guardFixed', 'guardMaxPerDay', 'guardAt', 'coverAfterMin', 'guardMedianIv']) if (v[k] != null) o[k] = v[k];   // v11 touch overlay (backtest-only), stack gate + natural cover (2026-10-17; live-ported as simulate-only v9sg / v12 / v13)
   if (v.openCutoffMin != null) o.openCutoffMin = v.openCutoffMin;   // backtest-only: no signal opens from this ET minute
+  // STATE RULE (v30-v32, signals/state-rule.js): runDay5m builds the signal's day context when this is set; the 20
+  // prior session closes are per-day data, so the CALLER adds opts.stateDaily (build-backtest-baselines stateDailyFor).
+  if (v.stateRule != null) o.stateRule = v.stateRule;
   if (v.stallCoverMin != null) o.stallCoverMin = v.stallCoverMin;       // cover a stalled position at break-even (every roster variant, live too, since 2026-10-08)
   if (v.stallCoverPts != null) o.stallCoverPts = v.stallCoverPts;
   if (v.minLockCurve != null) o.minLockCurve = v.minLockCurve;          // backtest study: minLock by time of day

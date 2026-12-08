@@ -1625,16 +1625,59 @@ function buildNaturalFamilies(list) {
   return out;
 }
 
+// ── STATE-RULE FAMILIES v30 / v31 / v32 (research 2026-12-06; live SIMULATE-ONLY 2026-12-07) ───────────────────────────
+// From the NDX day-type research (docs/journal/2026-12-06.md). User: run all three, in 10 / 20 / 40 wide.
+// SIGNAL (signals/state-rule.js, the ONE function per family that the backtest also runs): at fixed 5m closes, /NQ above
+// the daily midline (mean of the 20 regular-session closes before today) AND above today's 09:30 open -> bull; at/below
+// both -> bear; anything else nothing.
+//   v30  that state at 10:30 / 11:30 / 13:00, only when it was already there at the marker before (10:00 / 11:00 / 12:00)
+//   v31  the plain state at 09:45 / 10:00 / 10:30 / 11:00 / 11:30 / 12:00 / 13:00 (the control; holds every v30 trade)
+//   v32  the same seven markers, only when a second fact agrees (four themes — state-rule.themesOf)
+// PLACEMENT: centred on the NDX price at every width (the research's spread). 20 / 40 clone the finished v9-W-cATM shapes;
+// the roster has no v9-10-cATM, so the 10-wide clones v9-10 and drops placement G for the same fixed centred geometry.
+// AFTER THE OPEN: nothing — opens-only, exactly as v20 / v21 (opens-only.js): held to the settle, no covers or hedges.
+// KEPT: the day-loss cap on opens (none on -unc), the open walk ladder, one working open, the leg ledger, the action window.
+// The signal needs a day context the others do not (20 prior session closes + today's 5m candles): stateContext() live,
+// build-backtest-baselines stateDailyFor() in the backtest. 3 families x 3 widths x (capped, -unc) = 18. SIMULATE-ONLY.
+const STATE_FAMILIES = [
+  { fam: 'v30', kind: 'persist3', label: 'state rule + persistence (10:30 / 11:30 / 13:00), opens only' },
+  { fam: 'v31', kind: 'plain7', label: 'state rule (7 markers 09:45-13:00), opens only' },
+  { fam: 'v32', kind: 'themes7', label: 'state themes (7 markers 09:45-13:00), opens only' },
+];
+const PLACEMENT_G_KEYS = ['adaptiveGeo', 'maxItmStrikes', 'capFrac', 'minDebitFrac', 'maxOtmStrikes', 'openOverCapBelow', 'openWalkCapFrac'];
+function buildStateFamilies(list) {
+  const OO = require('./backtest/opens-only');
+  const SR = require('./signals/state-rule');
+  const by = new Map(list.map((v) => [v.variant, v]));
+  const out = [];
+  for (const sf of STATE_FAMILIES) {
+    for (const w of [10, 20, 40]) {
+      const p = by.get(w === 10 ? 'v9-10' : `v9-${w}-cATM`);
+      if (!p) continue;
+      for (const capped of [true, false]) {
+        const v = OO.opensOnlyVariant(p, { name: `${sf.fam}-${w}${capped ? '' : '-unc'}`,
+          label: `${sf.label} $${w} ATM-centered${capped ? '' : ', UNCAPPED'}`, capped, signalFn: SR.SIGNALS[sf.kind],
+          extra: { stateRule: sf.kind, spreadShift: 0 } });
+        // fixed centred geometry at every width: placement G's fields go (a no-op on the -cATM parents)
+        for (const k of PLACEMENT_G_KEYS) v[k] = undefined;
+        out.push(Object.fromEntries(Object.entries(v).filter(([, val]) => val !== undefined)));
+      }
+    }
+  }
+  return out;
+}
+
 const VARIANTS = reportArming(validateSelectors((() => {
   const base = [
     ...buildVariants(),        // v0-v9 × 10/20/40, short-ATM, governed (TUNED_CAPS / 1.5x-W floor / $7.5k ceiling)
     ...buildUncapped(),        // v0-v9 × 10/20/40, short-ATM, NO caps — the unbounded-potential metric
     ...buildAtmComparators(),  // v0-v9 × 20/40, ATM-centered, same governor
   ];
-  // 30 + 30 + 20 base, + 16 feature-test + 28 opens-only + 16 natural = 140 variants.
+  // 30 + 30 + 20 base, + 24 feature-test (v9sg / v9ob / v9ls) + 28 opens-only + 16 natural + 18 state-rule = 166 variants.
   return [...base, ...buildFeatureFamilies(base),   // v9sg-*, v9ob-* (complete copies of v9, simulate-only)
     ...buildOpensOnlyFamilies(base),                // v20-*, v21-* (opens-only BB fade, simulate-only)
-    ...buildNaturalFamilies(base)];                 // v12-*, v13-* (natural cover, simulate-only)
+    ...buildNaturalFamilies(base),                  // v12-*, v13-* (natural cover, simulate-only)
+    ...buildStateFamilies(base)];                   // v30-*, v31-*, v32-* (state rule, opens only, simulate-only)
 })()));
 
 // Expand base runs × variants into the concrete run list.
@@ -2386,6 +2429,8 @@ function buildEngineDeps(run, live) {
       trendFloorMaxPerDay: run.trendFloorMaxPerDay,
       // Feature-test families (2026-10-19): v9ob = open block against trend 'A'; v9sg = stack gate 'nqNotAgainst'.
       openTrendBlock: run.openTrendBlock || null, stackGate: run.stackGate || null,
+      // STATE RULE (v30-v32, 2026-12-07): which rule the run's signal is; processGroup builds its day context (stateCtx).
+      stateRule: run.stateRule || null,
       // NATURAL COVER (v12 / v13, 2026-10-23; natural-cover.js): the mode + every knob the shared config reads (unset = its
       // default). guardMedianIv scales the jump guard's X the way the baselines do.
       natural: run.natural || null, coverAfterMin: run.coverAfterMin, guardMedianIv: run.guardMedianIv,
@@ -2519,6 +2564,39 @@ async function naturalContext(priceSymbol, T) {
     return NCM.liveContext(NAT_PRIOR.candles.concat(today.filter((c) => TG.etIso(c.datetime) === day)), T);
   } catch (e) {
     console.error('[candle-spread] natural-cover context failed:', e && e.message);
+    return { error: (e && e.message) || 'context failed' };
+  }
+}
+
+// STATE-RULE CONTEXT (v30 / v31 / v32; signals/state-rule.js). The signal needs what no other family reads: the 20
+// regular-session closes of the SIGNAL instrument before today (the daily midline and bands, yesterday's close, the
+// average daily range) and today's completed 5m candles. The daily part is fetched ONCE per trade day (45 days of
+// 30-minute bars — the request chart-series' 60m timeframe has made in production for months); today's candles come
+// from the signal series this tick already built. A failed fetch is not cached, and the signal then reports
+// 'state-no-context' and opens nothing — the same shape as the natural-cover context.
+let STATE_DAILY = { day: null, symbol: null, daily: null, sessions: 0 };
+let LAST_STATE_CONTEXT = null;   // published on status(): is the day context there, and as of which session
+async function stateContext(signalSymbol, series, T) {
+  const SR = require('./signals/state-rule');
+  const { date: day, min } = SR.etOf(T);
+  try {
+    if (STATE_DAILY.day !== day || STATE_DAILY.symbol !== signalSymbol || !STATE_DAILY.daily) {
+      if (!DEPS || typeof DEPS.getMinuteBars !== 'function') throw new Error('getMinuteBars dependency is missing');
+      const sessions = SR.sessionsFrom30m(await DEPS.getMinuteBars(signalSymbol, { frequency: 30, days: 45, endDate: T }));
+      const prior = sessions.filter((x) => x.date < day);
+      const daily = SR.dailyFor(sessions, day);
+      if (!daily) throw new Error(`no usable daily history: ${prior.length} prior sessions, newest ${prior.length ? prior[prior.length - 1].date : 'none'} (need 20, the newest within ${SR.MAX_STALE_DAYS} days)`);
+      STATE_DAILY = { day, symbol: signalSymbol, daily, sessions: prior.length };
+      console.log(`[candle-spread] state-rule daily context for ${day} (${signalSymbol}): midline ${daily.mid.toFixed(2)}, prior close ${daily.prevClose} (${daily.asOf}), ${prior.length} sessions`);
+    }
+    const ctx = { daily: STATE_DAILY.daily, bars: SR.barsFromSeries(series['5m'], T), markMin: min };
+    const problem = SR.contextProblem(ctx);
+    LAST_STATE_CONTEXT = { ok: !problem, problem, day, symbol: signalSymbol, asOf: STATE_DAILY.daily.asOf,
+      midline: Math.round(STATE_DAILY.daily.mid * 100) / 100, sessions: STATE_DAILY.sessions, candlesToday: ctx.bars.length, at: Date.now() };
+    return ctx;
+  } catch (e) {
+    console.error('[candle-spread] state-rule context failed:', e && e.message);
+    LAST_STATE_CONTEXT = { ok: false, problem: (e && e.message) || 'context failed', day, symbol: signalSymbol, at: Date.now() };
     return { error: (e && e.message) || 'context failed' };
   }
 }
@@ -2679,6 +2757,8 @@ async function processGroup(runs, kind) {
   // today) and the zigzag over today's 1m closes — built once per tick for every natural run (natural-cover.liveContext,
   // the same tracker the backtest feeds). Fetched only when a natural run is in this group.
   const natCtx = runs.some((r) => r.natural) ? await naturalContext(priceSymbol, T) : null;
+  // STATE-RULE CONTEXT (v30 / v31 / v32): daily stats of the SIGNAL instrument + today's 5m candles, once per tick.
+  const stateCtx = runs.some((r) => r.stateRule) ? await stateContext(signalSymbol, series, T) : null;
 
 // Feed every ported variant the SAME live A + underlying + chain (apples-to-apples).
   for (const run of runs) {
@@ -2694,6 +2774,7 @@ async function processGroup(runs, kind) {
         getLeg, placeOrder, replaceOrder, cancelOrder: makeCancelOrder(run, record),
         A, priorA, isFifteen, underlying, priceBar, signalSymbol, priceSymbol, trendCtx, strikeGrid: gridNote,
         ...(run.natural ? { natCtx } : {}),
+        ...(run.stateRule ? { stateCtx } : {}),
       }));
       // RISK-HARVEST OBSERVER (read-only, ALL variants): does this book's risk curve go lopsided, when
       // (first time / how often), and what would the far-side hedge REALLY cost on the live chain (mid vs
@@ -4231,6 +4312,9 @@ function status() {
   });
   return {
     mode, gates, tradability, watchlist: WATCHLIST, setups: setupBlock,
+    // STATE-RULE DAY CONTEXT (v30-v32): whether the daily history the state rule reads is there, and as of which session.
+    // null until the first tick with a state-rule run; ok:false + problem when the fetch failed (those runs then open nothing).
+    stateContext: LAST_STATE_CONTEXT,
     // Non-empty means a selector named something that never landed — those variants are running at their
     // DEFAULTS, not as test arms. Surfaced here so the UI badge and preflight can both fail on it.
     configProblems: CONFIG_PROBLEMS,
@@ -4334,6 +4418,10 @@ module.exports = {
   _busy: { get: () => ({ tickBusy, workBusy, pollBusy }), set: (o) => { if ('workBusy' in o) workBusy = o.workBusy; if ('pollBusy' in o) pollBusy = o.pollBusy; if ('tickBusy' in o) tickBusy = o.tickBusy; } },
   _attemptTick: (kind, retries) => attemptTick(kind, retries),
   _priceBarFrom1m: (sym, T) => priceBarFrom1m(sym, T),
+  // STATE-RULE families (v30-v32, 2026-12-07): the roster spec and the live day-context builder, for their test.
+  STATE_FAMILIES,
+  _stateContext: (sym, series, T) => stateContext(sym, series, T),
+  _resetStateContext: () => { STATE_DAILY = { day: null, symbol: null, daily: null, sessions: 0 }; LAST_STATE_CONTEXT = null; },
   // LIVE-ENGINE DAY REPLAY (scripts/candle-spread/replay-live-day.js, 2026-11-06): the replay drives the SAME tick,
   // sub-bar worker and settlement the scheduler does, under a faked clock and file-backed DEPS. Export only — nothing
   // here changes what the live engine does.

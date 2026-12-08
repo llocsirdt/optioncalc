@@ -17,7 +17,7 @@ const PersistenceManager = require('./persistence/persistence');
 // Import shared handlers and market client
 const { handleChainsRequest } = require('./persistence/chains-handler');
 const { handlePriceHistoryRequest } = require('./persistence/price-history-handler');
-const { analyzeCandles, getRaw1m, streamingCandleSource } = require('./persistence/candle-analyzer');
+const { analyzeCandles, getRaw1m, getMinuteBars, streamingCandleSource } = require('./persistence/candle-analyzer');
 const { getChartSeries } = require('./chart-series');
 const { getBasis } = require('./nq-ndx-basis');
 const candleSpread = require('./candle-spread');
@@ -1564,6 +1564,7 @@ async function startServer() {
     candleSpread.start({
       analyzeCandles,
       getRaw1m,   // deep raw 1m for the v4-v9 live analysis-builder (5m cadence)
+      getMinuteBars,   // 45 days of 30-minute bars: the 20 prior session closes the state-rule families (v30-v32) need
       getOrFetchChainData: (symbol, expiration) => persistence.getOrFetchChainData(symbol, expiration),
       // Official index CLOSE for EOD 0DTE settlement — the $NDX quote's lastPrice (the 4:00 close, the
       // actual settlement value), NOT the last 5m candle mark and NOT `closePrice` (Schwab's PRIOR close).

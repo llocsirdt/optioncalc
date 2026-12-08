@@ -75,6 +75,31 @@ const FAMILY = {
     cover: 'None: no covers, hedges, give-up or floor guards; settled at the 16:00 NDX close.',
     shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal, '
       + 're-struck after 10 min at its cap), the leg ledger, the 09:30-15:55 action window. Nothing else.' },
+  // STATE RULE (research 2026-12-06; live SIMULATE-ONLY 2026-12-07). Opens only; none of the shared machinery applies.
+  v30: { name: 'state rule + persistence, opens only', what: 'Trades with the day\'s state at 10:30, 11:30 and 13:00, only once that '
+      + 'state has already held for a marker; every position held to the close. Simulate-only — runs to be watched, not traded.',
+    open: 'At the 10:30 / 11:30 / 13:00 5m close: /NQ above the daily midline (mean of the 20 regular-session closes before today) '
+      + 'AND above today\'s 09:30 open -> bull; at/below both -> bear — and only if the same state was there at 10:00 / 11:00 / 12:00. '
+      + 'Strikes centred on the NDX price.',
+    cover: 'None: no covers, hedges, give-up or floor guards; settled at the 16:00 NDX close.',
+    shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal, '
+      + 're-struck after 10 min at its cap), the leg ledger, the 09:30-15:55 action window. Nothing else.' },
+  v31: { name: 'state rule, opens only', what: 'Trades with the day\'s state at seven fixed times from 09:45 to 13:00; every '
+      + 'position held to the close. The control for v30 and v32. Simulate-only — runs to be watched, not traded.',
+    open: 'At the 09:45 / 10:00 / 10:30 / 11:00 / 11:30 / 12:00 / 13:00 5m close: /NQ above the daily midline (mean of the 20 '
+      + 'regular-session closes before today) AND above today\'s 09:30 open -> bull; at/below both -> bear; otherwise nothing. '
+      + 'Strikes centred on the NDX price.',
+    cover: 'None: no covers, hedges, give-up or floor guards; settled at the 16:00 NDX close.',
+    shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal, '
+      + 're-struck after 10 min at its cap), the leg ledger, the 09:30-15:55 action window. Nothing else.' },
+  v32: { name: 'state themes, opens only', what: 'v31\'s seven times, but only when a second fact agrees with the state; every '
+      + 'position held to the close. Simulate-only — runs to be watched, not traded.',
+    open: 'Bull: bull state after a down close; or (from 10:30) a dip after a green, above-midline first hour; or (from 10:30) bull '
+      + 'state after a big gap up. Bear: bear state with a clean downtrend (gap down never filled, 0.4+ average ranges under '
+      + 'yesterday\'s close, or low in the daily bands). A bull and a bear theme together open nothing. Strikes centred on the NDX price.',
+    cover: 'None: no covers, hedges, give-up or floor guards; settled at the 16:00 NDX close.',
+    shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal, '
+      + 're-struck after 10 min at its cap), the leg ledger, the 09:30-15:55 action window. Nothing else.' },
 };
 // Everything below the signal is shared by every strategy (see docs/strategies/README.md).
 const SHARED = 'Shared by all: day-loss governor, placement G (deepest ITM inside a price band), open ladder, '

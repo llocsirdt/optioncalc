@@ -1359,9 +1359,22 @@ async function getRaw1m(symbol, { days = 7, endDate = Date.now(), rth } = {}) {
   return candles;
 }
 
+// Multi-week intraday bars for the candle-spread STATE-RULE families (v30-v32): they need the last 20 regular-session
+// closes of the signal instrument, and 1-minute history does not reach that far in one request. Same start/end RANGE
+// form as getRaw1m (and chart-series' 60m timeframe, which has pulled 60 days of /NQ 30-minute bars in production
+// since the NQ chart shipped). Returns every non-empty candle, oldest first, no hours filter — the caller picks the
+// regular session out by ET clock (signals/state-rule.sessionsFrom30m).
+async function getMinuteBars(symbol, { frequency = 30, days = 45, endDate = Date.now() } = {}) {
+  const bare = symbol.replace(/^[$/]/, '');
+  const apiSymbol = (symbol.startsWith('$') || symbol.startsWith('/')) ? symbol : (RTH_INDEX_SYMBOLS.has(bare) ? `$${bare}` : symbol);
+  const data = await marketClient.priceHistory(apiSymbol, { frequencyType: 'minute', frequency, startDate: endDate - days * RAW1M_DAY_MS, endDate });
+  return ((data && data.candles) || []).filter(c => c.open || c.high || c.low || c.close).sort((a, b) => a.datetime - b.datetime);
+}
+
 module.exports = {
   analyzeCandles,
   getRaw1m,
+  getMinuteBars,
   createWorkingData,
   populateBaseCache,
   hasBaseCache,

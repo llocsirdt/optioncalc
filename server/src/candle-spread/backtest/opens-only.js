@@ -20,7 +20,9 @@ const KEEP = ['rthActionOnly', 'trackCapital', 'intradayIV', 'ivSkew', 'bidirect
   'openRestrikeReplaceMax', 'openFallbackUntilMin', 'openFallbackBull', 'openFallbackBear', 'openFallbackOpenUntilMin',
   // the open walk is paced by the shared ladder clock (ladderStepSeconds / Points / Dollars); coverLadder itself is NOT kept
   'ladderStepSeconds', 'ladderStepPoints', 'ladderSteps', 'ladderStepDollars',
-  'enforceLegUniqueness', 'legMaxShift', 'legMaxWing', 'openNeverOtm', 'firstActionMin', 'fillThroughTicks', 'fillThroughTicksOpen'];
+  'enforceLegUniqueness', 'legMaxShift', 'legMaxWing', 'openNeverOtm', 'firstActionMin', 'fillThroughTicks', 'fillThroughTicksOpen',
+  // state-rule families (v30-v32): tells runDay5m to hand the signal its day context (opts.stateDaily comes from the caller)
+  'stateRule'];
 
 // o = optsFor(v9 run, env). capped=false -> the -unc twin (no governor). Returns new opts; o is not mutated.
 function opensOnlyOpts(o, { capped = true } = {}) {

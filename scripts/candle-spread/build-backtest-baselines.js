@@ -21,7 +21,12 @@ const { buildRuns, VARIANTS } = require('../../server/src/candle-spread/index');
 const VC = require('../../server/src/candle-spread/variant-contract');
 // Grade against the ACTUAL merged runs (BASE_RUNS defaults × VARIANTS) the server trades — so shared
 // defaults like capital-recapture + leg-uniqueness are reflected in the baseline, not just per-variant knobs.
-const RUNS = buildRuns();
+// --only <regex>: build just the variants whose name matches (e.g. a new family: --only '^v3[012]-'). A partial build is
+// never the baseline, so it must come with --tag (checked where TAG is parsed) and writes its own files.
+const _oi = process.argv.indexOf('--only');
+const ONLY = _oi >= 0 ? new RegExp(String(process.argv[_oi + 1] || '')) : null;
+const RUNS = ONLY ? buildRuns().filter((r) => ONLY.test(r.variant)) : buildRuns();
+if (ONLY && !RUNS.length) { console.error(`--only ${ONLY} matches no roster variant`); process.exit(2); }
 
 // A FLAG AND ITS VALUE MUST ARRIVE AS TWO ARGUMENTS. zsh does not word-split an unquoted $var, so a loop that built
 // "--coverFillCloses 1" in a variable passed it as ONE argument: indexOf('--coverFillCloses') missed it and every arm
@@ -68,6 +73,7 @@ const NO_WINGS = process.argv.includes('--noWings');
 // --noWings: its own `-<name>` files, never archived, never mistaken for the committed baseline.
 const ti = process.argv.indexOf('--tag');
 const TAG = ti >= 0 ? String(process.argv[ti + 1] || '').replace(/[^a-z0-9_-]/gi, '') : null;
+if (ONLY && !TAG) { console.error('--only builds part of the roster and needs --tag <name> (it must not overwrite the baseline)'); process.exit(2); }
 const suffix = (path.resolve(DIR) === path.resolve(DEFAULT_DIR) ? '' : '-' + path.basename(DIR).replace(/^backtest-data-5m-/, ''))
   + (NO_WINGS ? '-nowings' : '') + (TAG ? '-' + TAG : '');
 const OUT = path.join(__dirname, '..', '..', 'server', 'src', 'candle-spread',
@@ -254,9 +260,30 @@ function rthCtxFor(d) {
   return _rthCtx.get(d);
 }
 
+// DAILY CONTEXT for the state-rule families (v30-v32, opts.stateRule; signals/state-rule.js): the 20 regular sessions
+// of the SIGNAL series before each day — midline, bands, yesterday's close, average range. Built once from this
+// dataset's own days in date order, so a day never sees its own close; a day without 20 recent sessions behind it
+// (the start of the set, or just after a hole in it) gets null and the signal opens nothing that day.
+let _stateDaily = null;
+function stateDailyFor(d) {
+  if (!_stateDaily) {
+    const SR = require('../../server/src/candle-spread/signals/state-rule');
+    const sessions = [];
+    _stateDaily = new Map();
+    for (const x of days) {
+      const iso = SR.etOf(x.bars.find((b) => { const m = etMin(b.dt); return m >= 570 && m < 960; }).dt).date;
+      _stateDaily.set(x, SR.dailyFor(sessions, iso));
+      const s = SR.sessionOfDayBars(iso, x.bars);
+      if (s) sessions.push(s);
+    }
+  }
+  return _stateDaily.get(d) || null;
+}
+
 function computeVariant(run) {
   const fn = wrap(run), opts = optsFor(run);
-  const results = days.map(d => runDay5m(d.bars, fn, opts.natural ? { ...opts, rthCtx: rthCtxFor(d) } : opts));
+  const results = days.map(d => runDay5m(d.bars, fn, opts.natural ? { ...opts, rthCtx: rthCtxFor(d) }
+    : opts.stateRule ? { ...opts, stateDaily: stateDailyFor(d) } : opts));
   const daily = results.map(r => r.terminal);
   const s = stats(daily);
   // RISK/POTENTIAL metrics averaged across days: risk-curve extremes + trades/day + real capital deployed.
@@ -498,7 +525,7 @@ if (isCanonical) {
 } else {
   console.log(`\nengine anchor: SKIPPED — it is a constant for ${path.basename(DEFAULT_DIR)} only, so it says nothing about ${path.basename(DIR)}.`);
 }
-console.log(`graded v6-20 (live config) total = ${usd(out.variants['v6-20'].total)}  avg/day ${usd(out.variants['v6-20'].avgDaily)}`);
+if (out.variants['v6-20']) console.log(`graded v6-20 (live config) total = ${usd(out.variants['v6-20'].total)}  avg/day ${usd(out.variants['v6-20'].avgDaily)}`);
 if (anchorTotal != null) out.engineAnchorPureV6Total = anchorTotal;
 
 // RUN HISTORY. The two output files are OVERWRITTEN every build, so without this the only record of how

@@ -4,7 +4,7 @@
 //   - v0 / v1 / v2 keep their own cover placement at every width (no cover range, no 'inside' give-up); v3+ keep the
 //     range at 20/40W (index.applyCoverStrikeChoice, COVER_GEOMETRY_BASELINES; user 2026-11-06).
 //   - reopenOnCover on every v0-v9 shape and the v9sg/v9ob/v9ls copies; off v12/v13 (natural) and v20/v21 (opens-only).
-//   - simulateOnly on v9sg, v9ob, v9ls, v12, v13, v20, v21 and on nothing else.
+//   - simulateOnly on v9sg, v9ob, v9ls, v12, v13, v20, v21, v30, v31, v32 and on nothing else.
 //   - the backtest never lowers a working cover (coverNeverLower with coverFillAtResting), like live; the trailing
 //     give-up is an experiment that stays off unless a sweep env sets it.
 const path = require('path'), fs = require('fs');
@@ -37,7 +37,7 @@ for (const v of runs) {
 }
 
 // 3) simulate-only
-const SIM = /^v(9sg|9ob|9ls|12|13|20|21)-/;
+const SIM = /^v(9sg|9ob|9ls|12|13|20|21|30|31|32)-/;   // + the state-rule families (2026-12-07)
 for (const v of runs) ok(SIM.test(v.variant) ? v.simulateOnly === true : v.simulateOnly !== true, `${v.variant}: simulateOnly ${v.simulateOnly}`);
 
 // 4) what the backtest receives

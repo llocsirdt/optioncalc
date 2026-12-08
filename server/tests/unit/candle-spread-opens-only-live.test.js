@@ -41,7 +41,8 @@ const parentOf = (name) => { const m = /^v2[01]-(\d+)(-cATM)?/.exec(name); retur
   ok(want.length === 28 && NEW.length === 28, `28 new variants (${NEW.length})`);
   ok(want.every((n) => by.has(n)), `exactly the backtested names (missing: ${want.filter((n) => !by.has(n)).join(', ')})`);
   // 124 when v20/v21 landed; + 16 natural-cover v12/v13 (2026-10-23, candle-spread-natural-live) = 140; + 8 v9ls (2026-11-18) = 148
-  ok(RUNS.length === 148, `roster 96 + 28 + 16 + 8 (v9ls, 2026-11-18) = 148 (${RUNS.length})`);
+  // + 18 state-rule v30 / v31 / v32 (2026-12-07, candle-spread-state-rule-live) = 166
+  ok(RUNS.length === 166, `roster 96 + 28 + 16 + 8 (v9ls, 2026-11-18) + 18 (state rule, 2026-12-07) = 166 (${RUNS.length})`);
   const OFF_ABSENT = ['coverGiveUp', 'giveUpPoints', 'stallCoverMin', 'lateFloorAfterMin', 'floorRaise', 'wingConvert', 'flyConvert',
     'proactiveCoverFrac', 'reopenOnCover', 'coverToOpenWait', 'coverLadder', 'floorRatchet', 'trendFloor', 'stackGate', 'openTrendBlock',
     'creditCapitalTrigger', 'continuousCoverMinLockFrac', 'coverGeometry', 'giveUpGeometry', 'coverRangeInside', 'floorRaiseWings'];

@@ -2271,9 +2271,11 @@ async function processCandleClose(record, candle, priorCandle, deps) {
   if (ported) {
     const heldBull = st.positions.some(p => p.filled && p.side === 'bull' && !p.covered);
     const heldBear = st.positions.some(p => p.filled && p.side === 'bear' && !p.covered);
+    // state: the day context of the state-rule families (v30-v32; index.stateContext) — 20 prior session closes of the
+    // signal series + today's completed 5m candles + the mark. Only those runs carry it; every other signal ignores it.
     const sigCtx = { heldDir: st.direction, heldBull, heldBear,
       isFifteen: deps.isFifteen !== false, directionality: deps.directionality,
-      cfg: deps.signalCfg || {} };
+      cfg: deps.signalCfg || {}, ...(deps.stateCtx !== undefined ? { state: deps.stateCtx } : {}) };
     portedSig = deps.signalFn(deps.A, deps.priorA, sigCtx) || {};
     // SIGNAL TRACE (signal-trace.js): every trigger this family can fire on, evaluated on the same inputs, recorded on
     // the candle so the debug page can show what the engine saw. Observation only — never feeds a decision.
