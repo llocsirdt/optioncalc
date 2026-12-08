@@ -14,6 +14,13 @@
  * Built as a WHITELIST over optsFor()'s output: anything not listed is absent, i.e. off at the engine default. Two
  * engine defaults are ON when unset and are switched off explicitly: cover-to-stack (governed path locks deep winners
  * unless coverToStack === false) and the per-position cover paths (perPositionCovers === false).
+ *
+ * LOCK COVER (v30tp / v31tp / v32tp, 2026-12-08). User: no position is ever CLOSED (a same-day close can trip day-trade
+ * limits on the funds); profit is taken by OFFSETTING — an opposite spread, which is an opening trade. A variant
+ * carrying `lockCover` is an opens-only run plus exactly ONE thing from the cover toolbox: the tent (the opposite
+ * spread on the open's short strike) resting from the fill at the price that locks continuousCoverMinLockFrac of the
+ * width, held with the open to the settle. Still none of: signal covers, the cover ladder, give-up, stall, proactive,
+ * cover ranges / strike steps, cover-to-stack, reopen-on-cover, hedges. LOCK_KEEP is that one feature's opts.
  */
 const KEEP = ['rthActionOnly', 'trackCapital', 'intradayIV', 'ivSkew', 'bidirectional', 'geo', 'orderSlipTicks', 'priceOf',
   'openFillModel', 'subBarFill', 'openLadder', 'openLadderStepDollars', 'openWalkCapFrac', 'openRestrikeMin', 'openRestrikeReplace',
@@ -23,9 +30,14 @@ const KEEP = ['rthActionOnly', 'trackCapital', 'intradayIV', 'ivSkew', 'bidirect
   'enforceLegUniqueness', 'legMaxShift', 'legMaxWing', 'openNeverOtm', 'firstActionMin', 'fillThroughTicks', 'fillThroughTicksOpen',
   // state-rule families (v30-v32): tells runDay5m to hand the signal its day context (opts.stateDaily comes from the caller)
   'stateRule'];
+// the resting tent of a lockCover variant: the continuous cover at its lock price, its geometry, and the fill model
+// every other family's covers use (through ticks, booked at the resting price, never walked down)
+const LOCK_KEEP = ['continuousCover', 'continuousCoverMinLockFrac', 'coverGeometry', 'coverSelector', 'fillThroughTicksCover',
+  'simFillAtLimit', 'coverFillAtResting', 'coverNeverLower'];
 
-// o = optsFor(v9 run, env). capped=false -> the -unc twin (no governor). Returns new opts; o is not mutated.
-function opensOnlyOpts(o, { capped = true } = {}) {
+// o = optsFor(v9 run, env). capped=false -> the -unc twin (no governor). lockCover=true -> the resting tent is kept
+// (LOCK_KEEP) and the per-position cover path stays on for it. Returns new opts; o is not mutated.
+function opensOnlyOpts(o, { capped = true, lockCover = false } = {}) {
   const out = {};
   for (const k of KEEP) if (o[k] !== undefined) out[k] = o[k];
   // THE OPEN WALK IS KEPT, so its switch must survive the whitelist. The engine walks an open when opts.openLadder is
@@ -34,7 +46,12 @@ function opensOnlyOpts(o, { capped = true } = {}) {
   // open was ever walked (walk/d 0 in its table). Fixed 2026-10-23 with the live port: the parent's effective walk is
   // carried over explicitly.
   out.openLadder = o.openLadder != null ? o.openLadder === true : o.coverLadder === true;
-  out.perPositionCovers = false;
+  if (lockCover) {
+    // refuse a half-configured lock rather than run an opens-only book that silently never covers (or covers at 0)
+    if (o.continuousCover !== true || !(o.continuousCoverMinLockFrac > 0)) throw new Error('opens-only lockCover needs continuousCover and a positive continuousCoverMinLockFrac');
+    for (const k of LOCK_KEEP) if (o[k] !== undefined) out[k] = o[k];
+    out.lockCover = true;
+  } else out.perPositionCovers = false;
   out.coverToStack = false;
   if (capped && o.lossMax != null && o.lossMax < Infinity) out.lossMax = o.lossMax;   // no lossTarget -> no reduce-risk actions
   return out;
@@ -98,4 +115,4 @@ function opensOnlyVariant(parent, { name, label, capped = true, signalFn, extra 
   return Object.assign(v, extra);
 }
 
-module.exports = { opensOnlyOpts, guardsFor, KEEP, ROSTER_KEEP, ROSTER_OFF, opensOnlyVariant };
+module.exports = { opensOnlyOpts, guardsFor, KEEP, LOCK_KEEP, ROSTER_KEEP, ROSTER_OFF, opensOnlyVariant };

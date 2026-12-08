@@ -242,11 +242,11 @@ function optsFor(v, env) {
       // minDebitFrac is consumed by the geo builders above (a price floor under capFrac).
       'minDebitFrac', 'maxOtmStrikes',
       // opensOnly is applied just below (the whitelist); openPriceTarget is consumed by the geo above.
-      'opensOnly', 'openPriceTarget']
+      'opensOnly', 'openPriceTarget', 'lockCover']   // lockCover: read just below, with opensOnly
       .concat(noWings ? WING_KEYS : []));
   // OPENS ONLY (v20 / v21): the same whitelist the 2026-10-21 sweep applied to its parent's opts — no covers or hedges
   // of any kind; the risk cap (lossMax, absent on -unc), the open walk ladder, placement and the leg ledger are kept.
-  if (v.opensOnly === true) return OO.opensOnlyOpts(o, { capped: v.lossMax != null });
+  if (v.opensOnly === true) return OO.opensOnlyOpts(o, { capped: v.lossMax != null, lockCover: v.lockCover === true });
   return o;
 }
 

@@ -1645,19 +1645,31 @@ const STATE_FAMILIES = [
   { fam: 'v32', kind: 'themes7', label: 'state themes (7 markers 09:45-13:00), opens only' },
 ];
 const PLACEMENT_G_KEYS = ['adaptiveGeo', 'maxItmStrikes', 'capFrac', 'minDebitFrac', 'maxOtmStrikes', 'openOverCapBelow', 'openWalkCapFrac'];
+// TAKE-PROFIT TENT (v30tp / v31tp / v32tp, 2026-12-08) — a full copy of each state family (every width, capped and
+// -unc) plus ONE thing: the tent resting on every filled open at the price that locks `lock` of the width.
+// User, 2026-12-08: no position is ever CLOSED (a same-day close can trip day-trade limits on the funds; an opposite
+// spread is an opening trade), so "take profit once the spread is worth 0.90 W" is this cover — at that point the tent
+// costs about 0.17 W, which locks 0.30 W. Research (scripts/ndx-research/tent-locks.js, 2,364 days): about the parent's
+// $ / trade (v30 132 vs 140, v31 100 vs 114, v32 138 vs 162 on a 20-wide), max drawdown 17-39% smaller, 10-11 of 11 years.
+// The cover is the tent at every width (it shares the open's short strike), a debit unless the leg ledger or the funds
+// guard sends its credit twin; nothing else from the cover toolbox runs (opens-only.js LOCK COVER). SIMULATE-ONLY.
+const STATE_LOCKS = [{ tag: 'tp', lock: 0.30, label: 'take-profit tent (rests to lock 30% of the width)' }];
 function buildStateFamilies(list) {
   const OO = require('./backtest/opens-only');
   const SR = require('./signals/state-rule');
   const by = new Map(list.map((v) => [v.variant, v]));
   const out = [];
-  for (const sf of STATE_FAMILIES) {
+  for (const lk of [null, ...STATE_LOCKS]) for (const sf of STATE_FAMILIES) {
     for (const w of [10, 20, 40]) {
       const p = by.get(w === 10 ? 'v9-10' : `v9-${w}-cATM`);
       if (!p) continue;
       for (const capped of [true, false]) {
-        const v = OO.opensOnlyVariant(p, { name: `${sf.fam}-${w}${capped ? '' : '-unc'}`,
-          label: `${sf.label} $${w} ATM-centered${capped ? '' : ', UNCAPPED'}`, capped, signalFn: SR.SIGNALS[sf.kind],
-          extra: { stateRule: sf.kind, spreadShift: 0 } });
+        const label = lk ? sf.label.replace(', opens only', ` + ${lk.label}`) : sf.label;
+        const v = OO.opensOnlyVariant(p, { name: `${sf.fam}${lk ? lk.tag : ''}-${w}${capped ? '' : '-unc'}`,
+          label: `${label} $${w} ATM-centered${capped ? '' : ', UNCAPPED'}`, capped, signalFn: SR.SIGNALS[sf.kind],
+          extra: { stateRule: sf.kind, spreadShift: 0,
+            ...(lk ? { lockCover: true, continuousCover: true, continuousCoverMinLockFrac: lk.lock, coverGeometry: 'tent',
+              coverFillThroughTicks: p.coverFillThroughTicks != null ? p.coverFillThroughTicks : 1 } : {}) } });
         // fixed centred geometry at every width: placement G's fields go (a no-op on the -cATM parents)
         for (const k of PLACEMENT_G_KEYS) v[k] = undefined;
         out.push(Object.fromEntries(Object.entries(v).filter(([, val]) => val !== undefined)));
@@ -2473,6 +2485,9 @@ function assertDeps(runs) {
         // opens-only BB fade (v20 / v21, 2026-10-23): read off cfg by processCandleClose (one-working-open order, the
         // v21 price-target builder)
         'opensOnly', 'openPriceTarget',
+        // lockCover (v30tp-v32tp, 2026-12-08): a roster marker for optsFor / opens-only.js — which backtest options an
+        // opens-only run keeps. Live it has nothing to do: the tent IS continuousCover + continuousCoverMinLockFrac.
+        'lockCover',
         // reopen after a quick cover: read off cfg by trader.reopenAfterCover (and the sub-bar worker's pending check)
         'reopenOnCover', 'reopenPer5m',
         // floor raise: read straight off cfg by trader.raiseFloor
@@ -4419,7 +4434,7 @@ module.exports = {
   _attemptTick: (kind, retries) => attemptTick(kind, retries),
   _priceBarFrom1m: (sym, T) => priceBarFrom1m(sym, T),
   // STATE-RULE families (v30-v32, 2026-12-07): the roster spec and the live day-context builder, for their test.
-  STATE_FAMILIES,
+  STATE_FAMILIES, STATE_LOCKS,
   _stateContext: (sym, series, T) => stateContext(sym, series, T),
   _resetStateContext: () => { STATE_DAILY = { day: null, symbol: null, daily: null, sessions: 0 }; LAST_STATE_CONTEXT = null; },
   // LIVE-ENGINE DAY REPLAY (scripts/candle-spread/replay-live-day.js, 2026-11-06): the replay drives the SAME tick,

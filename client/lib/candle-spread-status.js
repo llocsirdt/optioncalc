@@ -37,7 +37,7 @@
   // v12 / v13: natural-cover families (copies of the v6 shape; 2026-10-23, simulate-only), after the v9 rows.
   // v30 / v31 / v32: state-rule families (2026-12-07, simulate-only, opens only). Centred on the price at every
   // width, named plain (v30-10 / -20 / -40), so they fill the three width columns and leave the two "ctr" columns empty.
-  const FAMILIES = ['v0', 'v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v9sg', 'v9ob', 'v9ls', 'v12', 'v13', 'v20', 'v21', 'v30', 'v31', 'v32'];
+  const FAMILIES = ['v0', 'v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v9sg', 'v9ob', 'v9ls', 'v12', 'v13', 'v20', 'v21', 'v30', 'v31', 'v32', 'v30tp', 'v31tp', 'v32tp'];
   const PRICE_TAGS = { v21: ['f50', 'f55', 'f60'] };
   const ROWS = FAMILIES.flatMap((f) => (PRICE_TAGS[f] ? PRICE_TAGS[f].map((t) => ({ fam: f, tag: t, label: `${f} ${t}` }))
     : [{ fam: f, tag: null, label: f }]));

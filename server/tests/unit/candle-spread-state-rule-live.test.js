@@ -43,7 +43,7 @@ const parentOf = (name) => { const w = /^v3\d-(\d+)/.exec(name)[1]; return by.ge
   const want = [];
   for (const f of ['v30', 'v31', 'v32']) for (const w of [10, 20, 40]) want.push(`${f}-${w}`, `${f}-${w}-unc`);
   ok(NEW.length === 18 && want.every((n) => by.has(n)), `18 new variants (${NEW.length}; missing: ${want.filter((n) => !by.has(n)).join(', ')})`);
-  ok(RUNS.length === 166, `roster 148 + 18 = 166 (${RUNS.length})`);
+  ok(RUNS.length === 184, `roster 148 + 18 + 18 (take-profit tents, 2026-12-08) = 184 (${RUNS.length})`);
   ok(cs.STATE_FAMILIES.map((f) => `${f.fam}:${f.kind}`).join() === 'v30:persist3,v31:plain7,v32:themes7', 'v30 = persistence, v31 = plain, v32 = themes');
   const OFF_ABSENT = ['coverGiveUp', 'giveUpPoints', 'stallCoverMin', 'lateFloorAfterMin', 'floorRaise', 'wingConvert', 'flyConvert', 'proactiveCoverFrac',
     'reopenOnCover', 'coverToOpenWait', 'coverLadder', 'floorRatchet', 'trendFloor', 'stackGate', 'openTrendBlock', 'creditCapitalTrigger',

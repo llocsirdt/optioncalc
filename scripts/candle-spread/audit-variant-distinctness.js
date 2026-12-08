@@ -86,7 +86,10 @@ for (const v of runs) for (const k of Object.keys(v)) {
 // must use the field as a property read (`.field`), or the entry is ignored and the field is reported inert after all.
 //   stateRule (v30-v32, 2026-12-07): index.processGroup builds the signal's day context for runs that carry it, and
 //   runDay5m does the same in the backtest; the trader never needs it (the run's signalFn IS the rule).
-const READ_ELSEWHERE = { stateRule: ['index.js', path.join('backtest', 'backtest-v6-5m.js')] };
+//   lockCover (v30tp-v32tp, 2026-12-08): optsFor hands it to opensOnlyOpts, which keeps the resting tent's options for
+//   it; live, the tent itself is continuousCover + continuousCoverMinLockFrac (read by the trader).
+const READ_ELSEWHERE = { stateRule: ['index.js', path.join('backtest', 'backtest-v6-5m.js')],
+  lockCover: [path.join('backtest', 'opts-for.js')] };
 const readElsewhere = (k) => {
   const files = READ_ELSEWHERE[k];
   return !!files && files.every((f) => { try { return new RegExp(`\\.${k}\\b`).test(fs.readFileSync(path.join(SRC, f), 'utf8')); } catch (e) { return false; } });

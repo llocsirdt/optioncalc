@@ -37,7 +37,7 @@ const MEDIAN_IV = 0.198593702534246;   // data/sweeps/v12-v13-2026-10-17 meta.me
   const shapes = ['10', '20', '40', '10-unc', '20-unc', '40-unc', '20-cATM', '40-cATM'];
   const want = ['v12', 'v13'].flatMap((f) => shapes.map((s) => `${f}-${s}`));
   ok(NEW.length === 16 && want.every((n) => by.has(n)), `16 natural variants (${NEW.length}; missing ${want.filter((n) => !by.has(n)).join(', ')})`);
-  ok(RUNS.length === 166, `roster 124 + 16 + 8 (v9ls, 2026-11-18) + 18 (state rule v30-v32, 2026-12-07) = 166 (${RUNS.length})`);
+  ok(RUNS.length === 184, `roster 124 + 16 + 8 (v9ls, 2026-11-18) + 18 (state rule v30-v32, 2026-12-07) + 18 (take-profit tents, 2026-12-08) = 184 (${RUNS.length})`);
   ok(RUNS.filter((r) => /^v6-/.test(r.variant)).length === 8, 'the v6 parent has exactly these 8 shapes');
   const OWN = new Set(['variant', 'variantLabel', 'natural', 'coverAfterMin', 'guardMedianIv', 'simulateOnly', 'dryRun', 'reopenOnCover']);
   // reopenOnCover is the family's own: false (v6 has it on since 2026-11-06; natural cover never reopens).

@@ -236,7 +236,9 @@ const FAMILY_OF = { v0: classicTrace, v1: classicTrace, v2: classicTrace, v3: cl
   // v12 / v13 (natural cover, 2026-10-23) run v6's signal; the trader appends the natural-cover rows to this trace.
   v12: v6Trace, v13: v6Trace,
   // v30 / v31 / v32 (state rule, 2026-12-07) trace their own signal: state-rule.TRACES, whose `fired` IS decide().
-  v30: STATE_TRACES.persist3, v31: STATE_TRACES.plain7, v32: STATE_TRACES.themes7 };
+  v30: STATE_TRACES.persist3, v31: STATE_TRACES.plain7, v32: STATE_TRACES.themes7,
+  // v30tp / v31tp / v32tp (take-profit tent, 2026-12-08): the parent's signal, unchanged — the tent is a cover, not a signal.
+  v30tp: STATE_TRACES.persist3, v31tp: STATE_TRACES.plain7, v32tp: STATE_TRACES.themes7 };
 function traceFor(variant) { const m = /^(v\d+[a-z]*)-/.exec(String(variant || '')); return (m && FAMILY_OF[m[1]]) || null; }
 
 module.exports = { v4Trace, v5Trace, v6Trace, v7Trace, classicTrace, traceFor };

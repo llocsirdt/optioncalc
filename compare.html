@@ -252,7 +252,7 @@
 <body>
 <header>
   <div class="hrow hrow-text">
-    <h1>Risk Curves <span class="ver">v3.17.0</span><span id="sessionBadge" class="liveBadge" hidden></span></h1>
+    <h1>Risk Curves <span class="ver">v3.18.0</span><span id="sessionBadge" class="liveBadge" hidden></span></h1>
     <span class="meta" id="hmeta">—</span>
     <span id="replayRange" class="meta"></span>
     <a href="#" id="btTableBtn" class="btlink">Backtest table ▾</a>
@@ -341,7 +341,7 @@ const PROXY_URL = BT_BASE;
 // v20 / v21: the opens-only BB-fade families (2026-10-23, simulate-only), below everything else.
 // v30 / v31 / v32: the state-rule families (2026-12-07, simulate-only, opens only). Centred on the price at every width
 // and named plain (v30-10 / -20 / -40 and their -unc twins), so the two "ctr" columns stay empty on these rows.
-const FAMILIES = ['v0','v1','v2','v3','v4','v5','v6','v7','v8','v9','v9sg','v9ob','v9ls','v12','v13','v20','v21','v30','v31','v32'];
+const FAMILIES = ['v0','v1','v2','v3','v4','v5','v6','v7','v8','v9','v9sg','v9ob','v9ls','v12','v13','v20','v21','v30','v31','v32','v30tp','v31tp','v32tp'];
 // v21 carries a PRICE TARGET after the width (v21-10-f55, v21-10-f55-unc), so it gets ONE ROW PER TARGET — v21 f50 /
 // f55 / f60 — under the same width columns; every other family is one row. A row names its family and optional tag,
 // and variantFor() builds the variant from (row, column): family-W[-cATM][-fNN][-unc].

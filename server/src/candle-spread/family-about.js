@@ -100,6 +100,19 @@ const FAMILY = {
     cover: 'None: no covers, hedges, give-up or floor guards; settled at the 16:00 NDX close.',
     shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal, '
       + 're-struck after 10 min at its cap), the leg ledger, the 09:30-15:55 action window. Nothing else.' },
+  // TAKE-PROFIT TENT (2026-12-08, user: never close a position — offset it). The parent's opens plus one resting tent.
+  ...Object.fromEntries([['v30', 'persistence'], ['v31', 'state rule'], ['v32', 'state themes']].map(([par, short]) => [`${par}tp`, {
+    name: `${short}, take-profit tent`,
+    what: `${par}'s opens, and profit is taken by OFFSETTING, never by closing: every filled open gets the opposite spread on its `
+      + 'short strike (the tent), resting at the price that locks 30% of the width. It fills once the open is worth about 0.90 of '
+      + 'its width; the pair is then held to the close. Simulate-only — runs to be watched, not traded.',
+    open: `Exactly ${par}'s signal and placement (see ${par}).`,
+    cover: 'One resting tent per open: the opposite spread sharing the open\'s short strike, limit = width - open cost - 0.30 x width '
+      + '(so a fill locks 30% of the width in both tails, and up to 130% if the close lands on the shared strike). An opening '
+      + 'trade — nothing is ever sold to close. The order never moves: no ladder, give-up, stall cover or re-strike. An open '
+      + 'the market never carries that far stays uncovered to the 16:00 NDX close.',
+    shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal, '
+      + 're-struck after 10 min at its cap), the leg ledger, the 09:30-15:55 action window, and the one resting tent. Nothing else.' }])),
 };
 // Everything below the signal is shared by every strategy (see docs/strategies/README.md).
 const SHARED = 'Shared by all: day-loss governor, placement G (deepest ITM inside a price band), open ladder, '
