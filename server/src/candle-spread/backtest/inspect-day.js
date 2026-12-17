@@ -324,7 +324,8 @@ function runInputs(v, win, date) {
   if (opts.stateRule) {
     const s = win.onDemand ? { daily: null, sessions: 0 } : stateDailyOf(win, date);
     opts.stateDaily = s.daily;
-    contexts.push({ name: 'the 20 regular sessions before this day (the state rule\'s midline, bands and average range)', present: !!s.daily, detail: s.daily ? `through ${s.daily.asOf}` : `${s.sessions} sessions on hand` });
+    contexts.push({ name: 'the 20 regular sessions before this day (the state rule\'s midline, bands and average range)', present: !!s.daily,
+      detail: s.daily ? `through ${s.daily.asOf}${(s.daily.rolls || []).length ? `; /NQ contract roll ${s.daily.rolls.map((r) => `${r.jump > 0 ? '+' : ''}${r.jump} on ${r.date}`).join(', ')}: earlier closes moved by it` : ''}` : `${s.sessions} sessions on hand` });
   }
   if (opts.aggRule) {
     const a = aggDayOf(date);

@@ -2020,7 +2020,11 @@ function runDay5m(bars, signalFn, opts = {}) {
     // STATE RULE (opts.stateRule; v30-v32): the signal's day context — the caller's daily stats (opts.stateDaily: the 20
     // sessions before this day) + today's completed regular 5m candles of the signal series + this mark. The same
     // object the live trader passes (index.stateContext); without stateDaily the signal reports no context and opens nothing.
-    const stateCtx = opts.stateRule ? (opts.stateDaily ? { daily: opts.stateDaily, bars: SRM.barsFromDayBars(bars, i), markMin: etMinute(bars[i].dt) } : { error: 'no daily history supplied (opts.stateDaily)' }) : undefined;
+    // The daily stats go through dailyAtMark with the gap between the two series at this close (signal - pricing, only
+    // when the bar carries a pricing series): on the day the future rolls to the next contract the window is moved by
+    // the roll gap, as live (index.stateContext).
+    const stateCtx = opts.stateRule ? (opts.stateDaily ? { daily: SRM.dailyAtMark(opts.stateDaily, bars[i].px && bars[i].px.close > 0 ? bars[i].analysis['5m'].close - bars[i].px.close : null),
+      bars: SRM.barsFromDayBars(bars, i), markMin: etMinute(bars[i].dt) } : { error: 'no daily history supplied (opts.stateDaily)' }) : undefined;
     // AGG ROWS (opts.aggRule; v40-v42): the 1m Aggregated-Analysis table as seen at this close. The caller supplies the
     // day's table (opts.aggDay = { b, c, s, e }: agg-rows.build() over regular-session 1m candles c, today's rows s..e);
     // the row read here is the last 1m candle closed by this mark. The same object the live trader passes

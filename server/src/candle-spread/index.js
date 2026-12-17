@@ -2634,26 +2634,44 @@ async function naturalContext(priceSymbol, T) {
 // 30-minute bars — the request chart-series' 60m timeframe has made in production for months); today's candles come
 // from the signal series this tick already built. A failed fetch is not cached, and the signal then reports
 // 'state-no-context' and opens nothing — the same shape as the natural-cover context.
-let STATE_DAILY = { day: null, symbol: null, daily: null, sessions: 0 };
+//
+// THE CONTRACT ROLL (2026-12-17; state-rule.js has the full note). When the signal is a future and the options price off
+// the index, the same 45 days of 30-minute bars are fetched for the PRICING symbol too: each session's gap between the
+// two shows a roll (the gap jumps by about 1% of the price), and closes before it are moved by the jump. On the roll
+// day itself the gap at the mark (signal 5m close - the pricing price this tick) does the same for that mark. If the
+// pricing history cannot be had, there is NO context: an unchecked midline is the bug this fixes.
+let STATE_DAILY = { day: null, symbol: null, priceSymbol: null, daily: null, sessions: 0 };
 let LAST_STATE_CONTEXT = null;   // published on status(): is the day context there, and as of which session
 let LAST_AGG_CONTEXT = null;     // published on status(): the agg-rows families' 1m table at the last tick (v40-v42)
-async function stateContext(signalSymbol, series, T) {
+async function stateContext(signalSymbol, series, T, { priceSymbol = null, gapNow = null } = {}) {
   const SR = require('./signals/state-rule');
   const { date: day, min } = SR.etOf(T);
+  const split = !!priceSymbol && priceSymbol !== signalSymbol;      // a future's signals, an index's prices: rolls matter
   try {
-    if (STATE_DAILY.day !== day || STATE_DAILY.symbol !== signalSymbol || !STATE_DAILY.daily) {
+    if (STATE_DAILY.day !== day || STATE_DAILY.symbol !== signalSymbol || STATE_DAILY.priceSymbol !== (split ? priceSymbol : null) || !STATE_DAILY.daily) {
       if (!DEPS || typeof DEPS.getMinuteBars !== 'function') throw new Error('getMinuteBars dependency is missing');
-      const sessions = SR.sessionsFrom30m(await DEPS.getMinuteBars(signalSymbol, { frequency: 30, days: 45, endDate: T }));
+      const want = { frequency: 30, days: 45, endDate: T };
+      const [sig30, px30] = await Promise.all([DEPS.getMinuteBars(signalSymbol, want), split ? DEPS.getMinuteBars(priceSymbol, want) : Promise.resolve(null)]);
+      const sessions = split ? SR.withGaps(SR.sessionsFrom30m(sig30), SR.gapsFrom30m(sig30, px30)) : SR.sessionsFrom30m(sig30);
       const prior = sessions.filter((x) => x.date < day);
       const daily = SR.dailyFor(sessions, day);
       if (!daily) throw new Error(`no usable daily history: ${prior.length} prior sessions, newest ${prior.length ? prior[prior.length - 1].date : 'none'} (need 20, the newest within ${SR.MAX_STALE_DAYS} days)`);
-      STATE_DAILY = { day, symbol: signalSymbol, daily, sessions: prior.length };
-      console.log(`[candle-spread] state-rule daily context for ${day} (${signalSymbol}): midline ${daily.mid.toFixed(2)}, prior close ${daily.prevClose} (${daily.asOf}), ${prior.length} sessions`);
+      if (split && daily.lastGap == null) throw new Error(`no ${priceSymbol} close for the last sessions before ${day}: a contract roll in ${signalSymbol} cannot be ruled out`);
+      STATE_DAILY = { day, symbol: signalSymbol, priceSymbol: split ? priceSymbol : null, daily, sessions: prior.length };
+      console.log(`[candle-spread] state-rule daily context for ${day} (${signalSymbol}): midline ${daily.mid.toFixed(2)}, prior close ${daily.prevClose} (${daily.asOf}), ${prior.length} sessions`
+        + (daily.rolls.length ? `; contract roll ${daily.rolls.map((r) => `${r.jump > 0 ? '+' : ''}${r.jump} on ${r.date}`).join(', ')}: earlier closes moved by it` : '')
+        + (split ? `; ${signalSymbol} - ${priceSymbol} at the last close ${daily.lastGap.toFixed(2)}` : ''));
     }
-    const ctx = { daily: STATE_DAILY.daily, bars: SR.barsFromSeries(series['5m'], T), markMin: min };
+    // the roll day itself: the gap at this mark against the last close's (a no-op on every other day)
+    const daily = SR.dailyAtMark(STATE_DAILY.daily, split ? gapNow : null);
+    if (daily.rolledToday != null && STATE_DAILY.loggedRoll !== day) { STATE_DAILY.loggedRoll = day;
+      console.warn(`[candle-spread] state-rule: ${signalSymbol} is on a new contract today (${signalSymbol} - ${priceSymbol} went from ${STATE_DAILY.daily.lastGap.toFixed(2)} to ${Number(gapNow).toFixed(2)}): the 20 prior closes are moved by ${daily.rolledToday}, midline ${STATE_DAILY.daily.mid.toFixed(2)} -> ${daily.mid.toFixed(2)}`); }
+    const ctx = { daily, bars: SR.barsFromSeries(series['5m'], T), markMin: min };
     const problem = SR.contextProblem(ctx);
-    LAST_STATE_CONTEXT = { ok: !problem, problem, day, symbol: signalSymbol, asOf: STATE_DAILY.daily.asOf,
-      midline: Math.round(STATE_DAILY.daily.mid * 100) / 100, sessions: STATE_DAILY.sessions, candlesToday: ctx.bars.length, at: Date.now() };
+    LAST_STATE_CONTEXT = { ok: !problem, problem, day, symbol: signalSymbol, asOf: daily.asOf,
+      midline: Math.round(daily.mid * 100) / 100, sessions: STATE_DAILY.sessions, candlesToday: ctx.bars.length, at: Date.now(),
+      // the roll check: which symbol the gap is read against, the gap at the last close and now, and any roll applied
+      rollCheck: split ? { against: priceSymbol, lastGap: Math.round(STATE_DAILY.daily.lastGap * 100) / 100, gapNow: gapNow != null && Number.isFinite(gapNow) ? Math.round(gapNow * 100) / 100 : null, rolls: daily.rolls } : null };
     return ctx;
   } catch (e) {
     console.error('[candle-spread] state-rule context failed:', e && e.message);
@@ -2819,7 +2837,8 @@ async function processGroup(runs, kind) {
   // the same tracker the backtest feeds). Fetched only when a natural run is in this group.
   const natCtx = runs.some((r) => r.natural) ? await naturalContext(priceSymbol, T) : null;
   // STATE-RULE CONTEXT (v30 / v31 / v32): daily stats of the SIGNAL instrument + today's 5m candles, once per tick.
-  const stateCtx = runs.some((r) => r.stateRule) ? await stateContext(signalSymbol, series, T) : null;
+  const stateCtx = runs.some((r) => r.stateRule)
+    ? await stateContext(signalSymbol, series, T, { priceSymbol, gapNow: signalSymbol !== priceSymbol && candle && Number.isFinite(+candle.close) && underlying > 0 ? +candle.close - underlying : null }) : null;
   // AGG-ROWS CONTEXT (v40 / v41 / v42): the signal instrument's regular-session 1m rows as seen at this mark, built once
   // per tick from the 1m candles this tick already fetched (signals/agg-signal.contextFrom1m).
   let aggCtx = null;
@@ -4491,8 +4510,8 @@ module.exports = {
   _priceBarFrom1m: (sym, T) => priceBarFrom1m(sym, T),
   // STATE-RULE families (v30-v32, 2026-12-07): the roster spec and the live day-context builder, for their test.
   STATE_FAMILIES, STATE_LOCKS, AGG_FAMILIES,
-  _stateContext: (sym, series, T) => stateContext(sym, series, T),
-  _resetStateContext: () => { STATE_DAILY = { day: null, symbol: null, daily: null, sessions: 0 }; LAST_STATE_CONTEXT = null; },
+  _stateContext: (sym, series, T, o) => stateContext(sym, series, T, o),
+  _resetStateContext: () => { STATE_DAILY = { day: null, symbol: null, priceSymbol: null, daily: null, sessions: 0 }; LAST_STATE_CONTEXT = null; },
   // LIVE-ENGINE DAY REPLAY (scripts/candle-spread/replay-live-day.js, 2026-11-06): the replay drives the SAME tick,
   // sub-bar worker and settlement the scheduler does, under a faked clock and file-backed DEPS. Export only — nothing
   // here changes what the live engine does.

@@ -216,6 +216,9 @@ variants so far: they cut the worst day and gave back more on the two winning da
 
 ## 5. A bug in the state rule: the /NQ contract roll (12-14)
 
+> **Fixed 2026-12-17** (closes before a detected roll are moved by the roll gap): see `docs/journal/2026-12-17.md`.
+> The fix also showed that the bug hid bear themes from v32 on 12-15 and 12-16.
+
 The rule compares today's /NQ price with the mean of the 20 regular-session closes before today. On 12-14 the /NQ
 symbol moved to the March contract, about 280 points above the December one (the /NQ minus NDX gap went from 15-27
 points on 12-11 to 287-304 on 12-14). The 20 prior closes were still December-contract prices, so the price read as

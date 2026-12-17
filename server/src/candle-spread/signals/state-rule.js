@@ -29,7 +29,8 @@
  * (96% overlap, same win rate) and needs no extra feed.
  *
  * INPUTS. The signal reads ctx.state = { daily, bars, markMin } and A['5m'].ema:
- *   daily    dailyStats() of the 20 regular sessions BEFORE today (never today's own close)
+ *   daily    dailyFor() of the 20 regular sessions BEFORE today (never today's own close), taken through
+ *            dailyAtMark() at each mark: closes before a contract roll are moved by the roll gap (THE CONTRACT ROLL, below)
  *   bars     today's completed regular-session 5m candles of the signal series, [{ m: start minute ET, open, high,
  *            low, close }], start + 5 <= the mark — nothing that has not closed
  *   markMin  ET minute of the 5m close being decided (585 = 09:45)
@@ -91,19 +92,98 @@ function sessionsFrom30m(candles) {
 }
 
 // Regular sessions from a list of days, each a list of 5m candles keyed by their START minute (the baselines build).
+// A candle may carry `px` = the PRICING series' close at the same 5m close; the session's gap is read off its last one.
 function sessionOf5m(date, bars) {
   const b = (bars || []).filter((x) => x.m >= 570 && x.m < 960).sort((x, y) => x.m - y.m);
   if (!b.length || b[0].m !== 570) return null;
-  return { date, open: b[0].open, high: Math.max(...b.map((x) => x.high)), low: Math.min(...b.map((x) => x.low)), close: b[b.length - 1].close, bars: b.length, lastMin: b[b.length - 1].m };
+  const last = b[b.length - 1];
+  return { date, open: b[0].open, high: Math.max(...b.map((x) => x.high)), low: Math.min(...b.map((x) => x.low)), close: last.close, bars: b.length, lastMin: last.m,
+    ...(last.px > 0 ? { gap: last.close - last.px } : {}) };
 }
 
+// ── THE CONTRACT ROLL (2026-12-17) ──────────────────────────────────────────────────────────────────────────────
+// The signal series is a futures contract (/NQ); the midline is the mean of its last 20 closes. Four times a year the
+// continuous symbol moves to the next contract, which trades higher by the carry to its later expiry: +301 points on
+// 2026-09-14, about +280 on 2026-12-14. Today's price is then a NEW-contract price measured against a midline of
+// OLD-contract closes, so it reads about 1% too far above the midline for the next 20 sessions. On 2026-12-14 that
+// turned five "no state" markers into bull states (128 simulated bull positions, 124 lost).
+//
+// THE FIX the user chose (option 1 of three, 2026-12-17): when a roll is detected, move the closes before it by the
+// roll gap. Detection is the gap between the signal series and the pricing series (NDX), which the cash index does
+// not share: on ordinary days it changes by a few points from one session to the next (2026-07..11: median 5, largest
+// 25, at most 0.08% of the price, also when read at a marker against the prior close), and at a roll by about 1%.
+// ROLL_MIN_FRAC sits between, four times the largest ordinary reading and a third of a roll. A market gap is not a
+// roll: both series gap together. Nothing changes on a day with no roll in its window.
+//
+// A session carries `gap` = signal close - pricing close at its last regular bar, when the caller knows it. Sessions
+// without one are never compared (the 2022-2025 dataset has no pricing series; its /NQ history is back-adjusted and
+// has no rolls in it).
+const ROLL_MIN_FRAC = 0.003;
+const known = (g) => g != null && Number.isFinite(g);
+const shiftBy = (j) => (s) => ({ ...s, open: s.open + j, high: s.high + j, low: s.low + j, close: s.close + j });
+// sessions, oldest first -> { sessions: copies with every close BEFORE a roll moved by that roll's jump, rolls: [{ date:
+// the first session on the new contract, jump }] }. A jump that is gone again at the next session is a bad reading
+// of the gap, not a roll, and is ignored.
+function rollAdjust(sessions) {
+  let s = (sessions || []).map((x) => ({ ...x }));
+  const rolls = [];
+  let base = -1;                                                   // the last session whose gap was accepted
+  for (let i = 0; i < s.length; i++) {
+    if (!known(s[i].gap)) continue;
+    if (base >= 0) {
+      const jump = s[i].gap - s[base].gap;
+      if (Math.abs(jump) >= ROLL_MIN_FRAC * s[i].close) {
+        const next = s.slice(i + 1).find((x) => known(x.gap));
+        if (next && Math.abs(next.gap - s[i].gap) > Math.abs(jump) / 2) continue;   // it did not hold: skip this reading
+        s = s.map((x, k) => (k < i ? shiftBy(jump)(x) : x));
+        rolls.push({ date: s[i].date, jump: Math.round(jump * 100) / 100 });
+      }
+    }
+    base = i;
+  }
+  return { sessions: s, rolls };
+}
+// The gap of each session from two series of 30-minute candles (signal, pricing): at the last regular bar BOTH have
+// that day (a half day ends at different bars for a future and an index), Map(date -> gap).
+function gapsFrom30m(signalCandles, pricingCandles) {
+  const px = new Map();
+  for (const c of pricingCandles || []) if (c && c.close > 0) px.set(c.datetime, c.close);
+  const out = new Map();
+  for (const c of signalCandles || []) {
+    if (!c || !(c.close > 0) || !px.has(c.datetime)) continue;
+    const { date, min } = etOf(c.datetime);
+    if (min < 570 || min >= 960) continue;
+    const cur = out.get(date);
+    if (!cur || c.datetime > cur.t) out.set(date, { t: c.datetime, gap: c.close - px.get(c.datetime) });
+  }
+  return new Map([...out].map(([d, v]) => [d, v.gap]));
+}
+const withGaps = (sessions, gaps) => (sessions || []).map((s) => (gaps && gaps.has(s.date) ? { ...s, gap: gaps.get(s.date) } : s));
+
 // daily stats for `today` from every session before it; null when there are not 20, or the newest is too old
-// (a hole in the history must not pass as yesterday).
+// (a hole in the history must not pass as yesterday). Closes before a contract roll are moved by the roll gap first.
+// Beyond dailyStats(): rolls = the rolls inside the 20-session window, lastGap = the newest known gap (null when the
+// last three sessions have none: the roll-day check in dailyAtMark then cannot run), window = the 20 sessions used.
 function dailyFor(sessions, today) {
   const prior = (sessions || []).filter((s) => s.date < today);
-  const d = dailyStats(prior);
+  const adj = rollAdjust(prior);
+  const d = dailyStats(adj.sessions);
   if (!d || !d.asOf) return d;
-  return dayNumber(today) - dayNumber(d.asOf) > MAX_STALE_DAYS ? null : d;
+  if (dayNumber(today) - dayNumber(d.asOf) > MAX_STALE_DAYS) return null;
+  const window = adj.sessions.slice(-20);
+  const recent = window.slice(-3).reverse().find((x) => known(x.gap));
+  return { ...d, lastGap: recent ? recent.gap : null, rolls: adj.rolls.filter((r) => r.date > window[0].date), window };
+}
+// THE ROLL DAY ITSELF. dailyFor() is built before the session and cannot know that today is on a new contract; the
+// gap at the mark can. gapNow = signal close - pricing close at this 5m close. A jump from the newest prior gap of
+// ROLL_MIN_FRAC or more moves the whole window by it, for this mark. From the next day the roll is in the sessions.
+function dailyAtMark(daily, gapNow) {
+  if (!daily || !known(daily.lastGap) || !known(gapNow) || !Array.isArray(daily.window)) return daily;
+  const jump = gapNow - daily.lastGap;
+  if (Math.abs(jump) < ROLL_MIN_FRAC * daily.prevClose) return daily;
+  const window = daily.window.map(shiftBy(jump));
+  return { ...dailyStats(window), lastGap: daily.lastGap, window, rolledToday: Math.round(jump * 100) / 100,
+    rolls: (daily.rolls || []).concat([{ date: 'today', jump: Math.round(jump * 100) / 100 }]) };
 }
 
 // ── TODAY ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -143,7 +223,7 @@ function sessionOfDayBars(date, bars) {
     const e = etOf(b.dt - 5 * 60000);
     if (e.date !== date || e.min < 570 || e.min >= 960 || b.officialClose) continue;
     const c = b.analysis && b.analysis['5m']; if (!c) continue;
-    out.push({ m: e.min, open: c.open, high: c.high, low: c.low, close: c.close });
+    out.push({ m: e.min, open: c.open, high: c.high, low: c.low, close: c.close, ...(b.px && b.px.close > 0 ? { px: b.px.close } : {}) });
   }
   return sessionOf5m(date, out);
 }
@@ -244,7 +324,9 @@ function stateTrace(kind) {
     const f = sessionFacts(ctx.state, A && A['5m'] ? A['5m'].ema : null), d = decide(kind, f), P = (name, ok, value) => ({ name, ok: !!ok, value: value == null ? undefined : value });
     out.inputs = { mark: hhmm(f.markMin), marker: f.marker, price: r2(f.price), open: r2(f.open), midline: r2(f.mid), lower: r2(f.lower), upper: r2(f.upper),
       ema5m: r2(f.ema), avgClose: r2(f.twap), prevClose: r2(ctx.state.daily.prevClose), dailyAsOf: ctx.state.daily.asOf,
-      note: 'midline = mean of the 20 regular-session closes before today; price = the 5m candle that just closed' };
+      // a contract roll inside the 20 sessions (or today): the closes before it were moved by this many points
+      ...((ctx.state.daily.rolls || []).length ? { contractRoll: ctx.state.daily.rolls.map((r) => `${r.jump > 0 ? '+' : ''}${r.jump} ${r.date === 'today' ? 'today' : `on ${r.date}`}`).join(', ') } : {}),
+      note: 'midline = mean of the 20 regular-session closes before today (closes before a contract roll are moved by the roll gap); price = the 5m candle that just closed' };
     out.tags = { side: f.side, colour: f.colour, state: f.dir > 0 ? 'bull' : f.dir < 0 ? 'bear' : 'none', heldMarkers: f.held, firstHour: f.firstHour,
       prevDown: f.prevDown, prevMoveRanges: r2(f.prevMoveN), gapRanges: r2(f.gapN), gapDownHeld: f.gapDownHeld, bandPos: r2(f.pctB),
       fromPrevRanges: r2(f.fromPrevN), belowEma: f.belowEma, belowAvg: f.belowTwap };
@@ -278,6 +360,6 @@ function stateTrace(kind) {
 }
 const TRACES = Object.fromEntries(KINDS.map((k) => [k, stateTrace(k)]));
 
-module.exports = { MARKERS, PERSIST_AFTER, KINDS, GAP_MIN, GAP_BIG, FAR_BELOW, LOW_BAND, MAX_STALE_DAYS,
-  etOf, dailyStats, dailyFor, sessionsFrom30m, sessionOf5m, sessionOfDayBars, barsFromSeries, barsFromDayBars,
+module.exports = { MARKERS, PERSIST_AFTER, KINDS, GAP_MIN, GAP_BIG, FAR_BELOW, LOW_BAND, MAX_STALE_DAYS, ROLL_MIN_FRAC,
+  etOf, dailyStats, dailyFor, dailyAtMark, rollAdjust, gapsFrom30m, withGaps, sessionsFrom30m, sessionOf5m, sessionOfDayBars, barsFromSeries, barsFromDayBars,
   stateDir, sessionFacts, contextProblem, themesOf, decide, stateSignal, stateTrace, SIGNALS, TRACES };
