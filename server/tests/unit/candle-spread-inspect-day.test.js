@@ -45,9 +45,12 @@ if (!fs.existsSync(DIR)) { console.log('  (backtest dataset not present: the dat
   // ── the baselines' recipe, over the whole dataset ──
   const all = E.load5mDays(DIR);
   if (fs.existsSync(I.RAW_1M)) E.attachSub1m(all, I.RAW_1M);
-  const days = all.filter(hasRth);
+  // the day list and the state rule's sessions, as build-backtest-baselines.js takes them (dataset-days.js): traded days
+  // are those the cash index was open; the sessions are every regular /NQ session, over the WHOLE dataset
+  const DD = require('../../src/candle-spread/backtest/dataset-days');
+  const days = all.filter(DD.tradeable);
   const env = { intradayIV: true, hasPx: all.some((d) => d.bars.some((b) => b.px)), noWings: false, where: 'test', openFillModel: 'ladder', subBarFill: '1m' };
-  const stateDaily = new Map(); { const sessions = []; for (const x of days) { const iso = isoOf(x); stateDaily.set(x, SR.dailyFor(sessions, iso)); const s = SR.sessionOfDayBars(iso, x.bars); if (s) sessions.push(s); } }
+  const stateDaily = new Map(); { const sessions = DD.signalSessions(all, { rawDir: I.RAW_1M }); for (const x of days) stateDaily.set(x, SR.dailyFor(sessions, isoOf(x))); }
   const priceOf = (b) => b.px || { open: b.analysis['5m'].open, close: b.analysis['5m'].close, high: b.analysis['5m'].high, low: b.analysis['5m'].low };
   const rth = TG.rthContextsForDataset(days, { dir: DIR, sub1mDir: I.RAW_1M, priceOf, isoOf }).ctx;
   const wrap = (v) => (A, p, ctx) => v.signalFn(A, p, { ...ctx, cfg: v.signalCfg || {} });
@@ -55,8 +58,8 @@ if (!fs.existsSync(DIR)) { console.log('  (backtest dataset not present: the dat
     return E.runDay5m(d.bars, wrap(v), o.natural ? { ...o, rthCtx: rth.get(isoOf(d)) } : o.stateRule ? { ...o, stateDaily: stateDaily.get(d) } : o); };
 
   // ── 1) the same day as the baselines ──
-  const mid = days.findIndex((d) => isoOf(d) >= '2024-05-01');
-  const sample = days.slice(-4).concat(days.slice(mid, mid + 2));
+  const mid = days.findIndex((d) => isoOf(d) >= '2024-05-01'), afterHoliday = days.findIndex((d) => isoOf(d) >= '2024-05-28');
+  const sample = days.slice(-4).concat(days.slice(mid, mid + 2), [days[afterHoliday]]);   // 2024-05-28: the day after Memorial Day
   const kept = [];
   for (const name of ['v9-20', 'v7-10', 'v4-40', 'v20-20', 'v30-20', 'v31tp-10', 'v12-20', 'v13-10']) {
     const v = by.get(name);

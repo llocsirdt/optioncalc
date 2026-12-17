@@ -151,10 +151,16 @@ const HAS_PX = allDays.some(d => d.bars.some(b => b.px));
 // contribute $0 and would dilute the per-day average. Grade only against real trading days.
 const etMin = ms => { const d = new Date(new Date(ms).toLocaleString('en-US', { timeZone: 'America/New_York' })); return d.getHours() * 60 + d.getMinutes(); };
 const hasRth = d => d.bars.some(b => { const m = etMin(b.dt); return m >= 570 && m < 960; });
-const days = allDays.filter(hasRth);
+// ... AND THE CASH INDEX MUST HAVE BEEN OPEN (2026-12-17, the user's rule: the signals read every day with /NQ data, but
+// no trading session on a day NDX was not open). /NQ trades the morning of most market holidays; the 2022-2025 history
+// has 22 such days, which this build used to trade, priced off /NQ. load5mDays marks them (dataset-days.cashShut), the
+// engine takes no action on them, and they are left out of the day list here. The state rule still reads their session.
+const DD = require('../../server/src/candle-spread/backtest/dataset-days');
+const days = allDays.filter(DD.tradeable);
+const cashShutDays = allDays.filter(d => hasRth(d) && d.noCash).length;
 const excluded = allDays.length - days.length;
 
-const out = { generatedAt: new Date().toISOString(), dataDir: path.basename(DIR), days: days.length, calendarDays: allDays.length, nonTradingDays: excluded, model: `rthActionOnly (24h bands, RTH action), QTY=1, tradeable days only, live config (recapture + leg-uniqueness), opens ${OPEN_FILL}, sub-bar cover fill ${SUB_FILL}${SUB_FILL === '1m' ? ` (1m on ${SUB1M_DAYS} days, bar path elsewhere)` : ''}, cover fill-through per roster`, variants: {} };
+const out = { generatedAt: new Date().toISOString(), dataDir: path.basename(DIR), days: days.length, calendarDays: allDays.length, nonTradingDays: excluded, cashShutDays, model: `rthActionOnly (24h bands, RTH action), QTY=1, tradeable days only, live config (recapture + leg-uniqueness), opens ${OPEN_FILL}, sub-bar cover fill ${SUB_FILL}${SUB_FILL === '1m' ? ` (1m on ${SUB1M_DAYS} days, bar path elsewhere)` : ''}, cover fill-through per roster`, variants: {} };
 const mean = arr => Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
 const mean2 = arr => Math.round(arr.reduce((a, b) => a + b, 0) / arr.length * 100) / 100;
 
@@ -264,18 +270,16 @@ function rthCtxFor(d) {
 // of the SIGNAL series before each day — midline, bands, yesterday's close, average range. Built once from this
 // dataset's own days in date order, so a day never sees its own close; a day without 20 recent sessions behind it
 // (the start of the set, or just after a hole in it) gets null and the signal opens nothing that day.
+// The sessions are EVERY regular session of the signal series (dataset-days.signalSessions): the traded days, the days
+// the cash index was shut (/NQ traded and the live engine counts them), and /NQ sessions the 1m capture has for dates
+// the dataset has no day for. Only the traded days are run.
 let _stateDaily = null;
 function stateDailyFor(d) {
   if (!_stateDaily) {
     const SR = require('../../server/src/candle-spread/signals/state-rule');
-    const sessions = [];
+    const sessions = DD.signalSessions(allDays, { rawDir: SUB1M_DIR });
     _stateDaily = new Map();
-    for (const x of days) {
-      const iso = SR.etOf(x.bars.find((b) => { const m = etMin(b.dt); return m >= 570 && m < 960; }).dt).date;
-      _stateDaily.set(x, SR.dailyFor(sessions, iso));
-      const s = SR.sessionOfDayBars(iso, x.bars);
-      if (s) sessions.push(s);
-    }
+    for (const x of days) _stateDaily.set(x, SR.dailyFor(sessions, DD.isoOfDay(x)));
   }
   return _stateDaily.get(d) || null;
 }
@@ -396,7 +400,7 @@ if (LOCK_STOP != null) {   // PROVE THE ARM IS ARMED (see assertSlipArmed): a dr
 if (SUB_FILL !== 'none' && optsFor(RUNS[0]).subBarFill !== SUB_FILL) throw new Error(`sub-bar fill '${SUB_FILL}' did not reach the engine options — refusing to build mislabelled baselines`);
 console.log(`  sub-bar cover fill: ${SUB_FILL}${SUB_FILL === '1m' ? ` — 1m candles on ${SUB1M_DAYS} days, bar path elsewhere` : ''}`);
 console.log(`  pricing: ${HAS_PX ? 'cash NDX (px series) — signals off /NQ' : 'the signal series itself (single-instrument dataset)'}`);
-console.log(`BACKTEST BASELINES — ${RUNS.length} variants × ${days.length} trading days (${excluded} non-trading calendar entries excluded)${WORKERS > 1 ? ` · ${WORKERS} workers` : ''}`
+console.log(`BACKTEST BASELINES — ${RUNS.length} variants × ${days.length} trading days (${excluded} non-trading calendar entries excluded${cashShutDays ? `, ${cashShutDays} of them days /NQ traded while NDX was shut` : ''})${WORKERS > 1 ? ` · ${WORKERS} workers` : ''}`
   + ` · ${slipLabel()}\n`);
 console.log('variant'.padEnd(16) + 'avg/day'.padEnd(11) + 'median'.padEnd(11) + 'stdev'.padEnd(11) + 'worstDay'.padEnd(12) + 'avgWorst'.padEnd(12) + 'neg/win');
 console.log('-'.repeat(78));

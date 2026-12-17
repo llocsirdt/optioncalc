@@ -49,11 +49,9 @@ const BACK_FILES = 45;        // calendar files loaded before the day: at least 
 const CHART_DAYS = 3;         // the day itself + the two before it, for context on the chart
 const DAY_FILE = /^backtest-[A-Z]+-(\d{4}-\d{2}-\d{2})\.json$/;
 
+const DD = require('./dataset-days');
 const round2 = (x) => Math.round(x * 100) / 100;
-const etMin = (ms) => SR.etOf(ms).min;
-const inRth = (ms) => { const m = etMin(ms); return m >= 570 && m < 960; };
-const hasRth = (d) => d.bars.some((b) => inRth(b.dt));
-const isoOfDay = (d) => { const b = d.bars.find((x) => inRth(x.dt)); return SR.etOf((b || d.bars[0]).dt).date; };
+const { inRth, hasRth, isoOfDay } = DD;
 const strikesOf = (legs) => (legs || []).map((l) => l.strike).join('/');
 const posKey = (side, legs, epoch) => `${side}:${strikesOf(legs)}:${epoch}`;
 // "+C27020 -C27040": bought first, the way the engine lists a spread's legs
@@ -92,9 +90,10 @@ function availableDates() {
 }
 
 // ── per-family context, built the way build-backtest-baselines.js builds it ─────────────────────────────────
+// The sessions the signals read (dataset-days.signalSessions): every regular /NQ session before the day, the ones the
+// cash index was shut for included, plus /NQ sessions the 1m capture has for dates the dataset has no day for.
 function stateDailyOf(win, date) {
-  const sessions = [];
-  for (const d of win.prior) { if (!hasRth(d)) continue; const s = SR.sessionOfDayBars(isoOfDay(d), d.bars); if (s) sessions.push(s); }
+  const sessions = DD.signalSessions(win.prior.concat([win.day]), { rawDir: RAW_1M }).filter((s) => s.date < date);
   return { daily: SR.dailyFor(sessions, date), sessions: sessions.length };
 }
 function rthCtxOf(win, date) {
@@ -102,12 +101,12 @@ function rthCtxOf(win, date) {
   const priceOf = (b) => b.px || { open: b.analysis['5m'].open, close: b.analysis['5m'].close, high: b.analysis['5m'].high, low: b.analysis['5m'].low };
   const sessions = [], have = new Set();
   for (const d of win.prior.concat([win.day])) {
-    if (!hasRth(d)) continue;
+    if (!DD.tradeable(d)) continue;                                // an NDX context: a day the index was shut has no session
     const iso = isoOfDay(d), s = TG.sessionFromBars(iso, d.bars, priceOf, win.settles);
     if (s) { sessions.push(s); have.add(iso); }
   }
   // NDX sessions the 1m capture has and the dataset does not, inside the same window (the baselines add every one)
-  const from = win.prior.length ? isoOfDay(win.prior[0]) : date;
+  const from = win.prior.length ? isoOfDay(win.prior.find(DD.tradeable) || win.prior[0]) : date;
   let names = [];
   try { names = fs.readdirSync(RAW_1M); } catch (e) { /* no capture on this host */ }
   for (const f of names) {
@@ -351,6 +350,7 @@ async function inspectDay({ date, variant, priceHistory, buildRuns }) {
   }
   if (!win) { const e = new Error(`No 5m data for ${date}: not in a pre-built dataset and not buildable on demand`); e.code = 'NO_DATASET'; throw e; }
   if (!hasRth(win.day)) { const e = new Error(`${date} has no regular session in the data (a weekend or a holiday)`); e.code = 'NO_SESSION'; throw e; }
+  if (win.day.noCash) { const e = new Error(`NDX was shut on ${date} (a market holiday): /NQ traded the morning and the signals read that session, but nothing is traded`); e.code = 'NO_SESSION'; throw e; }
 
   const sub1m = !win.onDemand && fs.existsSync(RAW_1M) ? E.attachSub1m([win.day], RAW_1M) > 0 : false;
   const { opts, contexts, warnings } = runInputs(v, win, date);

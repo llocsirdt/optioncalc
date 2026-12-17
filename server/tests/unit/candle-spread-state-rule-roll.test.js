@@ -83,6 +83,24 @@ const mk = (gaps, closes) => gaps.map((g, k) => { const c = closes ? closes[k] :
   ok(near(m.sd, base.sd, 1e-9) && m.prevDown === base.prevDown && m.asOf === base.asOf && m.rolledToday === 210 && m.rolls.length === 1 && m.rolls[0].date === 'today', 'the spread of the closes does not change, and the roll is reported as today\'s');
   ok(m.adr < base.adr && m.adr > base.adr * 0.98 && base.mid === SR.dailyFor(before, dayN(26)).mid, 'the average range is recomputed on the moved prices; the day\'s own stats are not changed');
 
+  // a hole INSIDE the 20 sessions: no context until 20 sessions stand on the near side of it
+  {
+    const iso = (n) => new Date(Date.UTC(2026, 0, 5) + n * 864e5).toISOString().slice(0, 10);
+    const sess = (offs) => offs.map((n, k) => ({ date: iso(n), open: 100 + k, high: 102 + k, low: 99 + k, close: 101 + k }));
+    const wk = (from, count) => { const o = []; for (let n = from; o.length < count; n++) if (new Date(Date.UTC(2026, 0, 5) + n * 864e5).getUTCDay() % 6) o.push(n); return o; };
+    const early = wk(0, 25), late = wk(early[24] + 200, 25);          // 25 weekday sessions, 200 days of nothing, 25 more
+    const all = sess(early.concat(late));
+    const dayAfter = (k) => iso(late[k] + (new Date(Date.UTC(2026, 0, 5) + (late[k] + 1) * 864e5).getUTCDay() % 6 ? 1 : 3));
+    ok(SR.dailyFor(all.slice(0, 25), iso(early[24] + 1)) !== null, 'twenty sessions with only weekends between them: a context');
+    ok(SR.dailyFor(all.slice(0, 26), dayAfter(0)) === null && SR.dailyFor(all.slice(0, 44), dayAfter(18)) === null, 'one session, or nineteen, after a long hole: the window would reach across it, so no context');
+    const first = SR.dailyFor(all.slice(0, 45), dayAfter(19));
+    ok(first !== null && first.window[0].date === iso(late[0]) && first.asOf === iso(late[19]), 'the twentieth session after the hole is the first day with a context, built on those twenty alone');
+    // a long weekend is not a hole: Friday to the Tuesday after a Monday with no session is four days
+    const offs = wk(0, 25).filter((n) => n !== 28);                  // drop a Monday near the end: Friday -> Tuesday inside the 20
+    const lw = sess(offs);
+    ok(SR.dailyFor(lw, iso(offs[offs.length - 1] + 1)) !== null && SR.MAX_STALE_DAYS === 5, 'a four-day step inside the window (a long weekend) is ordinary');
+  }
+
   // gaps from two series of 30-minute bars: the last regular bar BOTH have
   const et = (iso, min) => Date.parse(`${iso}T00:00:00Z`) + 5 * 3600e3 + min * 60000;   // winter: ET = UTC-5
   const bars = (iso, mins, f) => mins.map((x) => ({ datetime: et(iso, x), open: f(x), high: f(x), low: f(x), close: f(x) }));

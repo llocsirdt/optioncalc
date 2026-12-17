@@ -2655,7 +2655,7 @@ async function stateContext(signalSymbol, series, T, { priceSymbol = null, gapNo
       const sessions = split ? SR.withGaps(SR.sessionsFrom30m(sig30), SR.gapsFrom30m(sig30, px30)) : SR.sessionsFrom30m(sig30);
       const prior = sessions.filter((x) => x.date < day);
       const daily = SR.dailyFor(sessions, day);
-      if (!daily) throw new Error(`no usable daily history: ${prior.length} prior sessions, newest ${prior.length ? prior[prior.length - 1].date : 'none'} (need 20, the newest within ${SR.MAX_STALE_DAYS} days)`);
+      if (!daily) throw new Error(`no usable daily history: ${prior.length} prior sessions, newest ${prior.length ? prior[prior.length - 1].date : 'none'} (need 20 with no gap of more than ${SR.MAX_STALE_DAYS} days between them, the newest within ${SR.MAX_STALE_DAYS} days)`);
       if (split && daily.lastGap == null) throw new Error(`no ${priceSymbol} close for the last sessions before ${day}: a contract roll in ${signalSymbol} cannot be ruled out`);
       STATE_DAILY = { day, symbol: signalSymbol, priceSymbol: split ? priceSymbol : null, daily, sessions: prior.length };
       console.log(`[candle-spread] state-rule daily context for ${day} (${signalSymbol}): midline ${daily.mid.toFixed(2)}, prior close ${daily.prevClose} (${daily.asOf}), ${prior.length} sessions`

@@ -160,8 +160,9 @@ function gapsFrom30m(signalCandles, pricingCandles) {
 }
 const withGaps = (sessions, gaps) => (sessions || []).map((s) => (gaps && gaps.has(s.date) ? { ...s, gap: gaps.get(s.date) } : s));
 
-// daily stats for `today` from every session before it; null when there are not 20, or the newest is too old
-// (a hole in the history must not pass as yesterday). Closes before a contract roll are moved by the roll gap first.
+// daily stats for `today` from every session before it; null when there are not 20, the newest is too old, or two
+// neighbours among the 20 are more than MAX_STALE_DAYS apart (a hole in the history must not pass as yesterday, nor
+// hide inside the window). Closes before a contract roll are moved by the roll gap first.
 // Beyond dailyStats(): rolls = the rolls inside the 20-session window, lastGap = the newest known gap (null when the
 // last three sessions have none: the roll-day check in dailyAtMark then cannot run), window = the 20 sessions used.
 function dailyFor(sessions, today) {
@@ -171,6 +172,11 @@ function dailyFor(sessions, today) {
   if (!d || !d.asOf) return d;
   if (dayNumber(today) - dayNumber(d.asOf) > MAX_STALE_DAYS) return null;
   const window = adj.sessions.slice(-20);
+  // ... and no hole INSIDE the 20 either (2026-12-17). Only the newest session's age was checked, so at the start of
+  // the 2026 data the window was one or two 2026 closes and eighteen from December 2025, seven months and a different
+  // price series earlier, and the backtest traded on that midline until 20 sessions of 2026 had built up. The longest
+  // ordinary step between two sessions is four days (a Friday to the Tuesday after a Monday the futures are shut too).
+  for (let k = 1; k < window.length; k++) if (dayNumber(window[k].date) - dayNumber(window[k - 1].date) > MAX_STALE_DAYS) return null;
   const recent = window.slice(-3).reverse().find((x) => known(x.gap));
   return { ...d, lastGap: recent ? recent.gap : null, rolls: adj.rolls.filter((r) => r.date > window[0].date), window };
 }

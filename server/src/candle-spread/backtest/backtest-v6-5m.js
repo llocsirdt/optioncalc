@@ -74,7 +74,12 @@ function load5mDays(dir, only) {
           fifteen: true, officialClose: true });
       }
     }
-    out.push({ date: etDay(bars[0].dt), bars });
+    // A day the cash index was shut (dataset-days.cashShut: no pricing series, and the futures stopped by 13:00 ET) is
+    // marked, with its bars: runDay5m takes no action on them, and the baselines build leaves the day out of its day
+    // list. The signals still read it.
+    const shut = require('./dataset-days').cashShut(bars);
+    if (shut) for (const b of bars) b.noCash = true;
+    out.push({ date: etDay(bars[0].dt), bars, ...(shut ? { noCash: true } : {}) });
   }
   return out;
 }
@@ -958,6 +963,10 @@ function runDay5m(bars, signalFn, opts = {}) {
   let lastActedI = -1;
   for (let i = 0; i < bars.length; i++) {
     if (trendStep) trendCtx = trendStep(bars[i].analysis, bars[i].dt);
+    // THE CASH INDEX WAS SHUT (2026-12-17; load5mDays marks the bars, dataset-days.js has the rule): /NQ traded the
+    // morning of a market holiday, NDX and its options did not. The bars stay in `bars` for the signals, as live's
+    // signal series runs on; nothing is traded. Live: the tradability gate skips those ticks.
+    if (bars[i].noCash) continue;
     // rthActionOnly: skip overnight bars entirely (no trading/fills), but they remain in `bars` so the
     // next RTH bar's prior (bars[i-1]) is the real continuous-24h prior — matches live's true continuity.
     if (rthOnly && !inRth(bars[i].dt)) continue;
