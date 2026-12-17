@@ -220,7 +220,15 @@ function runDay5m(bars, signalFn, opts = {}) {
   };
   // GEOMETRY (opts.geo) — spread WIDTH + strike selection + tent covers. Default = the $20 ATM geometry.
   const G = { WIDTH: (opts.geo && opts.geo.WIDTH) || WIDTH, buildOpen: (opts.geo && opts.geo.buildOpen) || buildOpen, coverLegs: (opts.geo && opts.geo.coverLegs) || coverLegs, capFrac: (opts.geo && opts.geo.capFrac != null) ? opts.geo.capFrac : null,
+    capFracBear: opts.capFracBear != null ? opts.capFracBear : (opts.geo && opts.geo.capFracBear != null) ? opts.geo.capFracBear : null,   // bear spreads' own ceiling (v40-v42)
     minDebitFrac: (opts.geo && opts.geo.minDebitFrac != null) ? opts.geo.minDebitFrac : null };
+  // DECISION LOG (opts.decisionLog: an ARRAY the caller supplies; the Strategy Inspector, 2026-12-17). Every signal, and
+  // every order the run places, fills, cancels or refuses, stamped with the bar it happened on. Action names follow the
+  // live trader's decisions where one exists. Unset = nothing is recorded and nothing in the run changes.
+  const DLOG = Array.isArray(opts.decisionLog) ? opts.decisionLog : null;
+  let _logAt = null, _logET = null, _logS = null;
+  const note = (ev) => { if (DLOG) DLOG.push({ epoch: _logAt, et: _logET, underlying: _logS, ...ev }); };
+  const posKey = (p) => `${p.side}:${(p.legs || []).map((l) => l.strike).join('/')}:${p.openEpoch}`;
   const st = { dir: 'none', positions: [], pendingOpen: null };
   const ivOf = A => bs.ivFromRelBandWidth((A['15m'].bbupper - A['15m'].bblower) / A['15m'].close);
   const uncoveredRisk = () => st.positions.reduce((s, p) => s + (p.covered ? 0 : p.limit * 100 * QTY), 0);
@@ -961,6 +969,7 @@ function runDay5m(bars, signalFn, opts = {}) {
     // the LIVE run records use (epoch + "MM/DD HH:MM" ET). Pure bookkeeping, never read by the P&L math;
     // it is what lets a backtest day be replayed in the compare-strategies UI exactly like a live day.
     const nowEpoch = bars[i].dt, nowET = etStamp(bars[i].dt);
+    _logAt = nowEpoch; _logET = nowET; _logS = S;
     // Book floor as the 14:00 and 15:00 bars open (reported for every run: "did the day close below its
     // afternoon floor?"), and the late-guard reference, both taken BEFORE this bar acts.
     { const _m = etMinute(bars[i].dt);
@@ -1120,6 +1129,7 @@ function runDay5m(bars, signalFn, opts = {}) {
       }
       if (opensNow) {
         st.pendingOpen = null; openFilledL++; openPaidUp += round2(po.limit - po.base);
+        note({ action: 'open-fill', side: po.side, legs: po.o.legs, limit: po.limit, placedLimit: po.base, placedEpoch: po.placedMs, cap: po.cap });
         commitOpen(po.side, { ...po.o, limit: po.limit }, po.ledgerLegs || null, false);
         if (fillAt) { const np = st.positions[st.positions.length - 1]; if (np && np.openEpoch === nowEpoch) np._fillAt = fillAt; }
       } else if (opts.openRestrikeMin > 0 && po.limit >= po.cap - 1e-9
@@ -1127,11 +1137,13 @@ function runDay5m(bars, signalFn, opts = {}) {
         // RE-STRIKE TIMEOUT — mirrors trader.resolvePendingOpen: at its cap for openRestrikeMin minutes without
         // a fill, the open is cancelled so the next bar can re-place at current strikes and prices.
         st.pendingOpen = null; openRestruck++; releaseIfUnused(po.ledgerLegs); markBookDirty();
+        note({ action: 'open-restrike', side: po.side, legs: po.o.legs, limit: po.limit, cap: po.cap, placedEpoch: po.placedMs, note: 'at its ceiling without a fill for the re-strike time: cancelled' });
         // opts.openRestrikeReplace: re-place the SAME side at the next open decision (this bar's), at current strikes.
         if (opts.openRestrikeReplace) st.restrike = { side: po.side, n: (po.restrikeN || 0) + 1 };
       } else if (nowEpoch - po.lastMoveMs >= 90 * 60000) {
         // live's orphan backstop (order-manager staleOpenCancelMs): no movement for 90 minutes -> cancelled
         st.pendingOpen = null; openStale++; releaseIfUnused(po.ledgerLegs); markBookDirty();
+        note({ action: 'open-stale', side: po.side, legs: po.o.legs, limit: po.limit, placedEpoch: po.placedMs, note: 'no fill and no reprice for 90 minutes: cancelled' });
       }
     }
     // (a0) PROACTIVE DEEP-ITM COVER (v8) — a leader is deep enough ITM to lock a good tent → rest a cover.
@@ -1256,6 +1268,7 @@ function runDay5m(bars, signalFn, opts = {}) {
         pos.pendingCover._seen = true;
         const src = pos.pendingCover.src || 'continuous';
         if (coverBySrc[src] != null) coverBySrc[src]++;
+        note({ action: 'cover-rest', of: posKey(pos), side: pos.side, legs: pos.pendingCover.legs, target: pos.pendingCover.target, source: src, openLegs: pos.legs, openCost: pos.limit });
         coverPicks.push({ id: pos.id || null, short: pos.shortStrike, side: pos.side,
           at: pos.pendingCover.placedET || null,
           legs: (pos.pendingCover.legs || []).map(l => `${l.side[0]}${l.type}${l.strike}`).join(' ') });
@@ -1658,6 +1671,8 @@ function runDay5m(bars, signalFn, opts = {}) {
         }
         pos.coverLegs = cLegs; pos.coverLimit = cLimit; pos.covered = true; pos.pendingCover = null;
         pos.coverEpoch = nowEpoch; pos.coverTime = nowET; markBookDirty();
+        note({ action: 'cover-fill', of: posKey(pos), side: pos.side, legs: cLegs, fill: cLimit, openLegs: pos.legs, openCost: pos.limit,
+          lockedFloor: Math.round((G.WIDTH - pos.limit - cLimit) * 100 * QTY), source: pc.src || null, giveUp: giveUp || undefined });
         if (pos._touched) touchCoverFills++;
         pos.coverStyle = rc ? rc.style : 'debit';
         if (_newCover) coverSameBar++;
@@ -1999,8 +2014,29 @@ function runDay5m(bars, signalFn, opts = {}) {
     // sessions before this day) + today's completed regular 5m candles of the signal series + this mark. The same
     // object the live trader passes (index.stateContext); without stateDaily the signal reports no context and opens nothing.
     const stateCtx = opts.stateRule ? (opts.stateDaily ? { daily: opts.stateDaily, bars: SRM.barsFromDayBars(bars, i), markMin: etMinute(bars[i].dt) } : { error: 'no daily history supplied (opts.stateDaily)' }) : undefined;
-    let sig = signalFn(A, i > 0 ? bars[i - 1].analysis : null, { heldDir: st.dir, heldBull, heldBear, isFifteen: bars[i].fifteen, directionality: directionalityAt(i),
-      ...(stateCtx !== undefined ? { state: stateCtx } : {}) });
+    // AGG ROWS (opts.aggRule; v40-v42): the 1m Aggregated-Analysis table as seen at this close. The caller supplies the
+    // day's table (opts.aggDay = { b, c, s, e }: agg-rows.build() over regular-session 1m candles c, today's rows s..e);
+    // the row read here is the last 1m candle closed by this mark. The same object the live trader passes
+    // (index.aggContext). Without aggDay the signal reports no context and does nothing.
+    let aggCtx;
+    if (opts.aggRule) {
+      const ad = opts.aggDay, M = etMinute(bars[i].dt);
+      if (!ad) aggCtx = { error: 'no 1m table supplied (opts.aggDay)' };
+      else { let T = Math.min(ad.e, ad.s + (M - 1 - 570)); while (T >= ad.s && ad.c[T].m > M - 1) T--;
+        aggCtx = T >= ad.s && M - 1 >= 570 ? { b: ad.b, c: ad.c, T, s: ad.s } : { error: 'no regular-session 1m rows yet today' }; }
+    }
+    const coveredBull = st.positions.some(p => p.side === 'bull' && p.covered), coveredBear = st.positions.some(p => p.side === 'bear' && p.covered);
+    let sig = signalFn(A, i > 0 ? bars[i - 1].analysis : null, { heldDir: st.dir, heldBull, heldBear, coveredBull, coveredBear, isFifteen: bars[i].fifteen, directionality: directionalityAt(i),
+      ...(stateCtx !== undefined ? { state: stateCtx } : {}), ...(aggCtx !== undefined ? { agg: aggCtx } : {}) });
+    if (DLOG) note({ action: 'signal', openSide: sig.openSide || null, coverSide: sig.coverSide || (sig.cover ? 'both' : null), reason: sig.reason || null,
+      anchor: sig.anchor != null ? sig.anchor : undefined, signalClose: c5.close, heldBull, heldBear,
+      // the same trace the live trader records on the candle (signal-trace.js), when the caller passes the tracer
+      trace: typeof opts.traceFn === 'function' ? opts.traceFn(A, i > 0 ? bars[i - 1].analysis : null, { heldDir: st.dir, heldBull, heldBear, coveredBull, coveredBear, isFifteen: bars[i].fifteen,
+        directionality: directionalityAt(i), ...(stateCtx !== undefined ? { state: stateCtx } : {}), ...(aggCtx !== undefined ? { agg: aggCtx } : {}) }) : undefined });
+    // ANCHORED OPEN (opts.openAnchor; v40-v42): the signal's anchor is a price on the SIGNAL series; moved onto the
+    // pricing series by the basis at this close, and the strikes are centred there (live: trader.buildOpenAnchored).
+    const anchorPx = opts.openAnchor && sig && sig.anchor != null && Number.isFinite(+sig.anchor) ? +sig.anchor - (c5.close - S) : null;
+    const openAt = (side, shift) => (anchorPx != null ? G.buildOpen(side, S, tau, iv, anchorPx + shift * legIncr) : G.buildOpen(side, S + shift * legIncr, tau, iv));
     // OPEN TREND BLOCK (opts.openTrendBlock = a trend-state definition; control arm 2026-10-07, live-ported 2026-10-19 for
     // the simulate-only v9ob family, trader.js deps.openTrendBlock): an open
     // AGAINST the trend is dropped (its cover side still acts). The attribution study says counter-trend opens
@@ -2057,7 +2093,8 @@ function runDay5m(bars, signalFn, opts = {}) {
     // the same point). A working REOPEN that has not filled by the next 15m close is cancelled (live: reopenExpired).
     if (reopenOn && bars[i].fifteen) {
       lastSig15 = { at: nowEpoch, openSide: sig.openSide || null, coverSides: coverSet.slice() };
-      if (st.pendingOpen && st.pendingOpen.o && st.pendingOpen.o._reopen) { const _po = st.pendingOpen; st.pendingOpen = null; reo.expired++; releaseIfUnused(_po.ledgerLegs); markBookDirty(); }
+      if (st.pendingOpen && st.pendingOpen.o && st.pendingOpen.o._reopen) { const _po = st.pendingOpen; st.pendingOpen = null; reo.expired++; releaseIfUnused(_po.ledgerLegs); markBookDirty();
+        note({ action: 'cancel-open', side: _po.side, legs: _po.o.legs, limit: _po.limit, placedEpoch: _po.placedMs, note: 'a reopen that did not fill inside its window' }); }
     }
     // OPEN LADDER — ONE WORKING OPEN (live: openPosition's open-skip-pending) and CANCEL ON A REVERSAL (live:
     // the cancel-open branch): the signal now wants the other side, or wants this side covered.
@@ -2066,7 +2103,8 @@ function runDay5m(bars, signalFn, opts = {}) {
       // natural cover: a working REV is not cancelled by the v6 signal turning back
       if (((sig.openSide && sig.openSide !== po.side) || coverSet.includes(po.side)) && !(po.o && po.o._natural && !sig._natural)) {
         st.pendingOpen = null; openCanceled++; releaseIfUnused(po.ledgerLegs); markBookDirty();
-      } else if (sig.openSide) { openSkipPending++; sig.openSide = null; }
+        note({ action: 'cancel-open', side: po.side, legs: po.o.legs, limit: po.limit, placedEpoch: po.placedMs, note: 'the signal turned against the working open' });
+      } else if (sig.openSide) { note({ action: 'open-skip-pending', side: sig.openSide, note: 'one working open at a time' }); openSkipPending++; sig.openSide = null; }
     }
     // RE-STRIKE RE-PLACE (opts.openRestrikeReplace): an open cancelled at its cap is placed again on the same side at
     // current strikes, when nothing else wants the slot and the signal is not covering that side. Bounded per chain.
@@ -2113,6 +2151,7 @@ function runDay5m(bars, signalFn, opts = {}) {
       if (under) { openGated = true; gateWhy = 'underwater'; }
     }
     if (openGated) { if (gateWhy === 'lockStop') lockStopBlocked++; else if (gateWhy === 'cutoff') gateCutoff++; else if (gateWhy === 'underwater') gateUnderwater++; else gateFloor++; }
+    if (openGated && sig.openSide) note({ action: `open-skip-${gateWhy || 'gate'}`, side: sig.openSide });
 
     // COVER TO OPEN (opts.coverToOpen = 'same' | 'both', opts.coverToOpenExtra = $ per spread over the give-up cap, or
     // 'mkt'; 2026-10-15, user — cover-to-stack in reverse): an open signal first sends every UNDERWATER uncovered
@@ -2157,7 +2196,7 @@ function runDay5m(bars, signalFn, opts = {}) {
       }
     }
     if (sig.openSide && (dirOk || sig._natural) && !openGated) {               // (d) open (subject to the caps)
-      let o = sig._o || G.buildOpen(sig.openSide, S, tau, iv);
+      let o = sig._o || openAt(sig.openSide, 0);
       if (o && sig._add) o._add = true;
       if (sig._natural === 'rev') ncC.revReach++;
       // OPENING FALLBACK (opts.openFallbackUntilMin, live parity — trader.buildOpenFallback): a declined open at the
@@ -2182,6 +2221,7 @@ function runDay5m(bars, signalFn, opts = {}) {
       // capped sub-market price) is exactly the artifact this geometry exists to avoid.
       if (o && o.skip) {
         geoSkip++;
+        note({ action: 'open-skip-price', side: sig.openSide, legs: o.legs || null, mark: o.mark != null ? o.mark : null, reason: o.reason || null });
         // opts.onDecline: report the turned-down spread so a caller can measure whether a resting bid at
         // the ceiling WOULD have filled later in the day. Declining is a strategy choice; whether the
         // market would have come to our price is a fact, and facts should be measured, not assumed.
@@ -2202,14 +2242,14 @@ function runDay5m(bars, signalFn, opts = {}) {
         // Engine default off; every roster variant sets it (BASE_RUNS openNeverOtm), so the baselines run with it on.
         const legAllow = opts.openNeverOtm ? ((lo, hi) => LL.notFullyOtm(sig.openSide, lo, hi, S)) : undefined;
         const res = LL.resolveOpen(sig.openSide, _lo, _hi, ledger, { incr: legIncr, maxShift: opts.legMaxShift || 6, preferStyle, allow: legAllow });
-        if (res.resolution === 'skip') { legSkip++; legSkip1 = true; if (o._natural) ncC.natLegSkip++; }
+        if (res.resolution === 'skip') { legSkip++; legSkip1 = true; if (o._natural) ncC.natLegSkip++; note({ action: 'open-skip-leg', side: sig.openSide, legs: o.legs, note: 'the strikes conflict with legs already traded today' }); }
         else {
           // The REBUILD at the shifted anchor can decline even though the unshifted one did not — the
           // shift moves the placement and therefore the price. Treat that exactly like the first decline
           // (skip the open) rather than carrying a legless `o` into the governor's floor projection.
           if (res.resolution === 'shift') {
             legShift++; shiftSum += Math.abs(res.shift);
-            const o2 = G.buildOpen(sig.openSide, S + res.shift * legIncr, tau, iv);
+            const o2 = openAt(sig.openSide, res.shift);
             if (o2 && o2.skip) { geoSkip++; legSkip1 = true; } else o = o2;
           }
           else if (res.resolution === 'twin') legTwin++; else legIdeal++;
@@ -2256,7 +2296,7 @@ function runDay5m(bars, signalFn, opts = {}) {
           // Same as the first re-resolve: a shifted rebuild can decline on price. Record it and let the
           // commit gate below drop the open — `o` must never reach floorOf() without legs.
           if (res2.resolution === 'shift') {
-            const o3 = G.buildOpen(sig.openSide, S + res2.shift * legIncr, tau, iv);
+            const o3 = openAt(sig.openSide, res2.shift);
             if (o3 && o3.skip) { geoSkip++; geoDecline = true; } else { o = o3; resolvedLegs = res2.legs; }
           }
           else if (res2.resolution !== 'skip') resolvedLegs = res2.legs;
@@ -2280,7 +2320,8 @@ function runDay5m(bars, signalFn, opts = {}) {
       // re-resolve above may have shifted) must stay inside lossMax. Because realized day P&L =
       // bookPayoff(settle) >= floor, and every open is gated here, the day's loss is bounded by lossMax.
       const govOk = !governed || geoDecline || -floorOf({ legs: o.legs, limit: o.limit, covered: false }, openLadderModel) <= lossMax;
-      if (!govOk) { govBlocked++; if (govFirstBlockMin == null) govFirstBlockMin = etMinute(bars[i].dt); }
+      if (!govOk) { govBlocked++; if (govFirstBlockMin == null) govFirstBlockMin = etMinute(bars[i].dt);
+        if (DLOG) note({ action: 'open-skip-governor', side: sig.openSide, legs: o.legs, limit: o.limit, lossMax, floorIfOpened: Math.round(floorOf({ legs: o.legs, limit: o.limit, covered: false }, openLadderModel)) }); }
       // FLOOR RATCHET GATE — independent of the governor and evaluated on the same FINAL `o`. A book can
       // sit far inside lossMax and still be handing back everything it won, which is exactly the case the
       // governor cannot reach.
@@ -2322,21 +2363,25 @@ function runDay5m(bars, signalFn, opts = {}) {
           // OPEN LADDER: the order WORKS from the next bar (see the fill check at the top of the bar loop).
           // Legs and stance are recorded now, at the send, exactly as live does; nothing is booked yet.
           openPlaced++;
+          note({ action: 'open', side: sig.openSide, legs: o.legs, limit: o.limit, shortStrike: o.shortStrike, overCap: o.overCap || undefined, markOverCap: o.markOverCap,
+            anchor: anchorPx != null ? round2(anchorPx) : undefined, reason: sig.reason || null });
           if (o._natural === 'rev') ncC.revPlaced++;
           st.pendingOpen = { side: sig.openSide, o, base: o.limit, limit: o.limit,
             // WALK CAP: how far the ladder may walk the price, separately settable from the PLACEMENT ceiling
             // (opts.openWalkCapFrac). Placement picks the strikes under capFrac; the walk may then concede a
             // little more to get the fill — the user's "place at 5.30, walk up to ~5.50".
             cap: o.capOverride != null ? o.capOverride : opts.openWalkCapFrac != null ? round2(G.WIDTH * Math.max(opts.openWalkCapFrac, G.capFrac || 0))
-              : (G.capFrac != null ? round2(G.WIDTH * G.capFrac) : o.limit),
+              : (sig.openSide === 'bear' && G.capFracBear != null ? round2(G.WIDTH * G.capFracBear) : G.capFrac != null ? round2(G.WIDTH * G.capFrac) : o.limit),
             placedMs: nowEpoch, placedUnder: S, lastMoveMs: nowEpoch, restrikeN,
             pos: { legs: o.legs, limit: o.limit, covered: false, coverLegs: null, coverLimit: null } };
           if (enforceLegs) { ledger.record(resolvedLegs); legOpenN++; st.pendingOpen.ledgerLegs = resolvedLegs; }
           st.dir = sig.openSide;
           markBookDirty();
-        } else commitOpen(sig.openSide, o, resolvedLegs, true);
+        } else { note({ action: 'open', side: sig.openSide, legs: o.legs, limit: o.limit, shortStrike: o.shortStrike, filled: true, reason: sig.reason || null });
+          commitOpen(sig.openSide, o, resolvedLegs, true); }
       } else {
         capBlocked++; if (o._natural) ncC.natCapBlocked++;   // a cap refused this open; was it a same-direction (trend-stacking) add?
+        if (govOk) note({ action: 'open-skip-cap', side: sig.openSide, legs: o.legs, limit: o.limit });
         if (strategyOk && !ceilingOk) capSkipCeiling++;   // refused ONLY by the account ceiling (would've passed the strategy risk cap)
         if (st.positions.every(p => p.covered || p.side === sig.openSide) && st.positions.some(p => !p.covered)) capBlockedTrend++;
       }
@@ -2407,6 +2452,7 @@ function runDay5m(bars, signalFn, opts = {}) {
           resolvedLegs = res.legs;
         }
         src.reopened = true; reo.placed++; if (deeper) reo.deeper++;
+        note({ action: 'open', side, legs: o.legs, limit, shortStrike: o.shortStrike, reopen: true, filled: openLadderModel ? undefined : true, reason: 'reopen after a quick cover' });
         if (openLadderModel) {
           openPlaced++;
           st.pendingOpen = { side, o, base: limit, limit, cap: paid, placedMs: nowEpoch, placedUnder: S, lastMoveMs: nowEpoch, restrikeN: 0,
@@ -2447,7 +2493,9 @@ function runDay5m(bars, signalFn, opts = {}) {
   }
   // Settle: the 0DTE options settle at the 16:00 RTH close. For rthOnly, use the last bar at/through
   // 16:00 (not the 23:59 overnight close); otherwise (24h mode) the last bar of the day.
-  if (openLadderModel && st.pendingOpen) { openExpired++; st.pendingOpen = null; }   // a DAY order that never filled
+  if (openLadderModel && st.pendingOpen) { openExpired++;
+    note({ action: 'open-expired', side: st.pendingOpen.side, legs: st.pendingOpen.o.legs, limit: st.pendingOpen.limit, placedEpoch: st.pendingOpen.placedMs, note: 'still working at the end of the action window' });
+    st.pendingOpen = null; }   // a DAY order that never filled
   flatCheck();   // a cover on the last bar that left the book flat
   let settleBar = bars[bars.length - 1];
   if (rthOnly) { for (let k = bars.length - 1; k >= 0; k--) { const m = etMinute(bars[k].dt); if (m >= 575 && m <= 960) { settleBar = bars[k]; break; } } }

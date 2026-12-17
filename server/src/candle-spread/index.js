@@ -1679,6 +1679,44 @@ function buildStateFamilies(list) {
   return out;
 }
 
+// AGG-ROWS FAMILIES (v40 / v41 / v42, 2026-12-16) — the user's reading of the index page's Aggregated Analysis table
+// (signals/agg-rows.js, signals/agg-signal.js): open bull when a green run stops and bear when a red one does (2 rows
+// waited, runs of 3+), the spread CENTRED ON THE LAST COLOURED ROW'S VALUE; v41 also covers (a tent, never a close) when
+// a blue run stops; v42 also opens again toward the last bias at a later blue stop once nothing is uncovered.
+// BUILT AT THE USER'S REQUEST AFTER THE STUDY FOUND NO EDGE (docs/journal/2026-12-16.md): the table only predicts in
+// hindsight, because rows repaint for up to 15 minutes; the signal here reads it as seen at each 5m close. They run to
+// be watched. Price rule (user): bull at 0.55 W or less, bear at 0.50 W or less — a dearer spread RESTS at that price
+// (openOverCapBelow 0) and is cancelled after openRestrikeMin; no at-the-money fallback, and the anchor may sit out of
+// the money. Opens-only machinery otherwise (cap, open walk, one working open, leg ledger). SIMULATE-ONLY.
+const AGG_FAMILIES = [
+  { fam: 'v40', kind: 'rg', label: 'agg rows: bull after green / bear after red, opens only' },
+  { fam: 'v41', kind: 'rgb', label: 'agg rows: green / red opens, tent when blue stops' },
+  { fam: 'v42', kind: 'rgbr', label: 'agg rows: green / red opens, tent when blue stops, re-open toward the bias' },
+];
+const AGG_OPEN = { spreadShift: 0, openAnchor: 'centre', capFrac: 0.55, capFracBear: 0.50, openOverCapBelow: 0, openNeverOtm: false };
+const AGG_DROP = ['openFallbackUntilMin', 'openFallbackBull', 'openFallbackBear', 'openFallbackOpenUntilMin'];
+function buildAggFamilies(list) {
+  const OO = require('./backtest/opens-only');
+  const AS = require('./signals/agg-signal');
+  const by = new Map(list.map((v) => [v.variant, v]));
+  const out = [];
+  for (const af of AGG_FAMILIES) {
+    for (const w of [10, 20, 40]) {
+      const p = by.get(w === 10 ? 'v9-10' : `v9-${w}-cATM`);
+      if (!p) continue;
+      for (const capped of [true, false]) {
+        const v = OO.opensOnlyVariant(p, { name: `${af.fam}-${w}${capped ? '' : '-unc'}`,
+          label: `${af.label} $${w} anchored${capped ? '' : ', UNCAPPED'}`, capped, signalFn: AS.SIGNALS[af.kind] });
+        for (const k of [...PLACEMENT_G_KEYS, ...AGG_DROP]) v[k] = undefined;
+        Object.assign(v, { aggRule: af.kind }, AGG_OPEN, af.kind === 'rg' ? {} : { signalCover: true, coverPriceMode: 'mark', coverGeometry: 'tent',
+          coverFillThroughTicks: p.coverFillThroughTicks != null ? p.coverFillThroughTicks : 1 });
+        out.push(Object.fromEntries(Object.entries(v).filter(([, val]) => val !== undefined)));
+      }
+    }
+  }
+  return out;
+}
+
 const VARIANTS = reportArming(validateSelectors((() => {
   const base = [
     ...buildVariants(),        // v0-v9 × 10/20/40, short-ATM, governed (TUNED_CAPS / 1.5x-W floor / $7.5k ceiling)
@@ -1689,7 +1727,8 @@ const VARIANTS = reportArming(validateSelectors((() => {
   return [...base, ...buildFeatureFamilies(base),   // v9sg-*, v9ob-* (complete copies of v9, simulate-only)
     ...buildOpensOnlyFamilies(base),                // v20-*, v21-* (opens-only BB fade, simulate-only)
     ...buildNaturalFamilies(base),                  // v12-*, v13-* (natural cover, simulate-only)
-    ...buildStateFamilies(base)];                   // v30-*, v31-*, v32-* (state rule, opens only, simulate-only)
+    ...buildStateFamilies(base),                    // v30-*, v31-*, v32-* (state rule, opens only, simulate-only)
+    ...buildAggFamilies(base)];                     // v40-*, v41-*, v42-* (agg rows, simulate-only)
 })()));
 
 // Expand base runs × variants into the concrete run list.
@@ -2443,6 +2482,8 @@ function buildEngineDeps(run, live) {
       openTrendBlock: run.openTrendBlock || null, stackGate: run.stackGate || null,
       // STATE RULE (v30-v32, 2026-12-07): which rule the run's signal is; processGroup builds its day context (stateCtx).
       stateRule: run.stateRule || null,
+      // AGG ROWS (v40-v42, 2026-12-16): which rule the run's signal is; processGroup builds its 1m table (aggCtx).
+      aggRule: run.aggRule || null,
       // NATURAL COVER (v12 / v13, 2026-10-23; natural-cover.js): the mode + every knob the shared config reads (unset = its
       // default). guardMedianIv scales the jump guard's X the way the baselines do.
       natural: run.natural || null, coverAfterMin: run.coverAfterMin, guardMedianIv: run.guardMedianIv,
@@ -2488,6 +2529,10 @@ function assertDeps(runs) {
         // lockCover (v30tp-v32tp, 2026-12-08): a roster marker for optsFor / opens-only.js — which backtest options an
         // opens-only run keeps. Live it has nothing to do: the tent IS continuousCover + continuousCoverMinLockFrac.
         'lockCover',
+        // agg-rows families (v40-v42): openAnchor and capFracBear are read off cfg by the trader's open builders;
+        // signalCover is a roster marker for optsFor / opens-only.js (live, the signal's coverSide is all it takes).
+        'openAnchor', 'capFracBear', 'signalCover',
+        'openOverCapBelow',   // read off cfg by trader.withOverCap / buildOpenAtStrikes (a dearer spread rests at its ceiling)
         // reopen after a quick cover: read off cfg by trader.reopenAfterCover (and the sub-bar worker's pending check)
         'reopenOnCover', 'reopenPer5m',
         // floor raise: read straight off cfg by trader.raiseFloor
@@ -2591,6 +2636,7 @@ async function naturalContext(priceSymbol, T) {
 // 'state-no-context' and opens nothing — the same shape as the natural-cover context.
 let STATE_DAILY = { day: null, symbol: null, daily: null, sessions: 0 };
 let LAST_STATE_CONTEXT = null;   // published on status(): is the day context there, and as of which session
+let LAST_AGG_CONTEXT = null;     // published on status(): the agg-rows families' 1m table at the last tick (v40-v42)
 async function stateContext(signalSymbol, series, T) {
   const SR = require('./signals/state-rule');
   const { date: day, min } = SR.etOf(T);
@@ -2774,6 +2820,14 @@ async function processGroup(runs, kind) {
   const natCtx = runs.some((r) => r.natural) ? await naturalContext(priceSymbol, T) : null;
   // STATE-RULE CONTEXT (v30 / v31 / v32): daily stats of the SIGNAL instrument + today's 5m candles, once per tick.
   const stateCtx = runs.some((r) => r.stateRule) ? await stateContext(signalSymbol, series, T) : null;
+  // AGG-ROWS CONTEXT (v40 / v41 / v42): the signal instrument's regular-session 1m rows as seen at this mark, built once
+  // per tick from the 1m candles this tick already fetched (signals/agg-signal.contextFrom1m).
+  let aggCtx = null;
+  if (runs.some((r) => r.aggRule)) {
+    try { aggCtx = require('./signals/agg-signal').contextFrom1m(raw1m, T, require('./signals/state-rule').etOf); }
+    catch (e) { aggCtx = { error: `agg context failed: ${e && e.message}` }; }
+    LAST_AGG_CONTEXT = aggCtx.error ? { ok: false, error: aggCtx.error, at: T } : { ok: true, at: T, day: aggCtx.day, rowsToday: aggCtx.T - aggCtx.s + 1, rows: aggCtx.c.length };
+  }
 
 // Feed every ported variant the SAME live A + underlying + chain (apples-to-apples).
   for (const run of runs) {
@@ -2790,6 +2844,7 @@ async function processGroup(runs, kind) {
         A, priorA, isFifteen, underlying, priceBar, signalSymbol, priceSymbol, trendCtx, strikeGrid: gridNote,
         ...(run.natural ? { natCtx } : {}),
         ...(run.stateRule ? { stateCtx } : {}),
+        ...(run.aggRule ? { aggCtx } : {}),
       }));
       // RISK-HARVEST OBSERVER (read-only, ALL variants): does this book's risk curve go lopsided, when
       // (first time / how often), and what would the far-side hedge REALLY cost on the live chain (mid vs
@@ -4330,6 +4385,7 @@ function status() {
     // STATE-RULE DAY CONTEXT (v30-v32): whether the daily history the state rule reads is there, and as of which session.
     // null until the first tick with a state-rule run; ok:false + problem when the fetch failed (those runs then open nothing).
     stateContext: LAST_STATE_CONTEXT,
+    aggContext: LAST_AGG_CONTEXT,
     // Non-empty means a selector named something that never landed — those variants are running at their
     // DEFAULTS, not as test arms. Surfaced here so the UI badge and preflight can both fail on it.
     configProblems: CONFIG_PROBLEMS,
@@ -4434,7 +4490,7 @@ module.exports = {
   _attemptTick: (kind, retries) => attemptTick(kind, retries),
   _priceBarFrom1m: (sym, T) => priceBarFrom1m(sym, T),
   // STATE-RULE families (v30-v32, 2026-12-07): the roster spec and the live day-context builder, for their test.
-  STATE_FAMILIES, STATE_LOCKS,
+  STATE_FAMILIES, STATE_LOCKS, AGG_FAMILIES,
   _stateContext: (sym, series, T) => stateContext(sym, series, T),
   _resetStateContext: () => { STATE_DAILY = { day: null, symbol: null, daily: null, sessions: 0 }; LAST_STATE_CONTEXT = null; },
   // LIVE-ENGINE DAY REPLAY (scripts/candle-spread/replay-live-day.js, 2026-11-06): the replay drives the SAME tick,

@@ -45,7 +45,7 @@ const LOCK_FIELDS = ['lockCover', 'continuousCover', 'continuousCoverMinLockFrac
   const want = [];
   for (const f of ['v30tp', 'v31tp', 'v32tp']) for (const w of [10, 20, 40]) want.push(`${f}-${w}`, `${f}-${w}-unc`);
   ok(TP.length === 18 && want.every((n) => by.has(n)), `18 take-profit tent variants (${TP.length}; missing: ${want.filter((n) => !by.has(n)).join(', ')})`);
-  ok(RUNS.length === 184, `roster 166 + 18 = 184 (${RUNS.length})`);
+  ok(RUNS.length === 202, `roster 166 + 18 + 18 (agg rows, 2026-12-16) = 202 (${RUNS.length})`);
   ok(cs.STATE_LOCKS.length === 1 && cs.STATE_LOCKS[0].tag === 'tp' && cs.STATE_LOCKS[0].lock === LOCK, 'one lock family: tp, 30% of the width');
   for (const v of TP) {
     const p = parentOf(v.variant);

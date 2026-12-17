@@ -37,7 +37,7 @@ for (const v of runs) {
 }
 
 // 3) simulate-only
-const SIM = /^v(9sg|9ob|9ls|12|13|20|21|30|31|32|30tp|31tp|32tp)-/;   // + the state-rule families (2026-12-07) and their take-profit tents (12-08)
+const SIM = /^v(9sg|9ob|9ls|12|13|20|21|30|31|32|30tp|31tp|32tp|40|41|42)-/;   // + the state-rule families (2026-12-07) and their take-profit tents (12-08)
 for (const v of runs) ok(SIM.test(v.variant) ? v.simulateOnly === true : v.simulateOnly !== true, `${v.variant}: simulateOnly ${v.simulateOnly}`);
 
 // 4) what the backtest receives

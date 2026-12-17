@@ -386,8 +386,12 @@ async function placeRestingCover(pos, plan, cfg, deps, candleTime, decisions, no
   // the legs had been shifted, which is how a resolver-shifted cover came to be BOUGHT AT MARK and lock a
   // guaranteed loss; with a constant-width slide there is no wider instrument to price off, so the lock
   // target is the only correct price and a cover that cannot reach it simply rests unfilled.
+  // MARK MODE BOOKS WHAT IT SENDS: the mark plus the slip (2026-12-16, with the first roster users of it, v41 / v42).
+  // The booked target was the bare mark while the order went out a tick above it, so with the one-tick fill-through
+  // rule a simulated fill needed the market to get CHEAPER than it was at placement; the backtest's coverTarget has
+  // always been mark + one tick. Now an unchanged market fills it, at the price actually offered.
   const target = markMode
-    ? (bookMark != null ? round2(Math.max(tick, bookMark)) : lockTarget)
+    ? (bookMark != null ? round2(L.roundToTick(Math.max(tick, round2(bookMark + slip)), tick)) : lockTarget)
     : lockTarget;
   // GOVERNOR COVER DEFERRAL, BROKER SIDE — see govFloor. Under a real broker an order we place is an order
   // that can fill, so a cover whose fill would push the projected floor down through lossMax is not placed.
@@ -2273,9 +2277,14 @@ async function processCandleClose(record, candle, priorCandle, deps) {
     const heldBear = st.positions.some(p => p.filled && p.side === 'bear' && !p.covered);
     // state: the day context of the state-rule families (v30-v32; index.stateContext) — 20 prior session closes of the
     // signal series + today's completed 5m candles + the mark. Only those runs carry it; every other signal ignores it.
-    const sigCtx = { heldDir: st.direction, heldBull, heldBear,
+    // agg: the 1m Aggregated-Analysis table as seen at this close (agg-rows families v40-v42; index.aggContext), and
+    // whether a COVERED position exists on each side (v42 re-opens only after one). Other signals ignore both.
+    const coveredBull = st.positions.some(p => p.filled && p.side === 'bull' && p.covered);
+    const coveredBear = st.positions.some(p => p.filled && p.side === 'bear' && p.covered);
+    const sigCtx = { heldDir: st.direction, heldBull, heldBear, coveredBull, coveredBear,
       isFifteen: deps.isFifteen !== false, directionality: deps.directionality,
-      cfg: deps.signalCfg || {}, ...(deps.stateCtx !== undefined ? { state: deps.stateCtx } : {}) };
+      cfg: deps.signalCfg || {}, ...(deps.stateCtx !== undefined ? { state: deps.stateCtx } : {}),
+      ...(deps.aggCtx !== undefined ? { agg: deps.aggCtx } : {}) };
     portedSig = deps.signalFn(deps.A, deps.priorA, sigCtx) || {};
     // SIGNAL TRACE (signal-trace.js): every trigger this family can fire on, evaluated on the same inputs, recorded on
     // the candle so the debug page can show what the engine saw. Observation only — never feeds a decision.
@@ -2604,7 +2613,13 @@ async function processCandleClose(record, candle, priorCandle, deps) {
     // NATURAL REV: its strikes ARE the decision (natural-cover.pickRevStrike, priced on the real chain).
     // NATURAL TAG: the open carries what it is (rev + its pair, or an add) — set for this one openPosition call.
     st._natTag = nat && nat.rev ? { natural: 'rev', natPair: nat.rev.pairId } : nat && nat.add ? { natAdd: true } : null;
+    // ANCHORED OPEN (cfg.openAnchor; v40-v42): the signal names a price on ITS series; moved onto the pricing series by
+    // the basis at this close (signal candle close - pricing close), the strikes are centred there, priced as they are.
+    const anchorPx = cfg.openAnchor && portedSig && portedSig.anchor != null && Number.isFinite(+portedSig.anchor) && candle && Number.isFinite(+candle.close)
+      ? round2(+portedSig.anchor - (+candle.close - underlying)) : null;
     let res = nat && nat.rev ? nat.rev.res
+      : anchorPx != null
+      ? buildOpenAnchored(openSide, anchorPx, underlying, cfg, deps.getLeg)
       : cfg.openPriceTarget != null
       ? buildOpenPriceTarget(openSide, underlying, cfg, deps.getLeg)
       : cfg.adaptiveGeo
@@ -2837,6 +2852,26 @@ function bandsFor(candle) {
   return { upper: bb.upper, lower: bb.lower, middle: bb.middle };
 }
 
+// The same strike rule as buildOpen, centred on an ANCHOR price instead of the underlying; the chain prices it at
+// the real underlying. The result says so (anchored / anchor), and the leg checks still read the real underlying.
+function buildOpenAnchored(side, anchor, underlying, cfg, getLeg) {
+  const { lower, upper } = openStrikes(side, anchor, cfg);
+  const res = withOverCap(buildOpenAtStrikes(side, lower, upper, cfg, getLeg, underlying), side, lower, upper, cfg, getLeg, underlying);
+  return res && !res.error ? { ...res, anchored: true, anchor } : { ...res, anchor };
+}
+function openStrikes(side, centrePx, cfg) {
+  const center = L.centerStrike(centrePx, cfg.strikeIncrement);
+  let { lower, upper } = L.spreadStrikesShifted(center, cfg.spreadWidth, cfg.spreadShift || 0, side);
+  const incr = cfg.strikeIncrement;
+  if (incr > 0 && (Math.abs(lower / incr - Math.round(lower / incr)) > 1e-9)) {
+    const shift = cfg.spreadShift || 0;
+    const x = (centrePx - cfg.spreadWidth / 2) / incr;
+    const lo0 = (side === 'bull' ? Math.floor(x + 0.5) : Math.ceil(x - 0.5)) * incr;
+    lower = side === 'bull' ? lo0 - shift : lo0 + shift;
+    upper = lower + cfg.spreadWidth;
+  }
+  return { lower, upper };
+}
 function buildOpen(side, underlying, cfg, getLeg) {
   const center = L.centerStrike(underlying, cfg.strikeIncrement);
   // spreadShift (default 0 = ATM) shifts the spread ITM for the $40 short-ATM geometry; capFrac is the
@@ -3019,7 +3054,9 @@ function buildOpenAtStrikes(side, lower, upper, cfg, getLeg, underlying, opt = {
   const legs = L.openLegs(side, lower, upper);
   const { resolved, longMid, shortMid, error } = resolveLegs(legs, getLeg);
   if (error) return { error };
-  const { mark, cap, exceedsCap, limit: atMark } = L.debitLimit(longMid, shortMid, cfg.spreadWidth, cfg.tickIncrement, cfg.capFrac);
+  // cfg.capFracBear (v40-v42: bull 0.55 W, bear 0.50 W): a price ceiling of its own for bear spreads; unset = capFrac.
+  const capFrac = side === 'bear' && cfg.capFracBear != null ? cfg.capFracBear : cfg.capFrac;
+  const { mark, cap, exceedsCap, limit: atMark } = L.debitLimit(longMid, shortMid, cfg.spreadWidth, cfg.tickIncrement, capFrac);
   // THE LAST PRICING PATH WITHOUT A QUOTE GATE. Every other one runs the mark through saneMark, and
   // markFill runs all three structural gates before it books a fill — but this builds the PRICE WE SEND,
   // and it only ever asked `limit > 0`. A broken chain marking a 40-wide at +0.02 passes that, ceils to
@@ -3060,7 +3097,7 @@ function buildOpenAtStrikes(side, lower, upper, cfg, getLeg, underlying, opt = {
   // up; implausible quotes are refused above by the quote gates (saneMark, chainMonotonic, cheapOutlier).
   const belowBand = cfg.minDebitFrac > 0 && mark < cfg.minDebitFrac * cfg.spreadWidth - 1e-9 ? true : undefined;
   // RISK/REWARD CEILING — decline rather than send a sub-market limit that would never fill.
-  if (exceedsCap && !opt.allowOverCap) return { declined: true, reason: `mark ${mark} over ${Math.round((cfg.capFrac != null ? cfg.capFrac : 0.65) * 100)}% of $${cfg.spreadWidth} (cap ${cap})`, mark, cap, limit: 0, lower, upper };
+  if (exceedsCap && !opt.allowOverCap) return { declined: true, reason: `mark ${mark} over ${Math.round((capFrac != null ? capFrac : 0.65) * 100)}% of $${cfg.spreadWidth} (cap ${cap})`, mark, cap, limit: 0, lower, upper };
   // CEIL TO THE TICK, NEVER ROUND DOWN. debitLimit rounds the mark to the NEAREST tick, which puts the
   // limit BELOW the mark for 40 of every 100 one-cent marks (8.22 -> 8.20). That was harmless while opens
   // booked on assumption; the moment they were price-tested it meant 40% of opens failed their own fill
@@ -5303,7 +5340,7 @@ module.exports = {
   pendingHedges,      // exported so the loop-termination guards are directly testable
   makeLegAccessor,
   buildOrderPayload,
-  buildOpen,
+  buildOpen, buildOpenAnchored, openStrikes,   // anchored open (v40-v42): strikes centred on the signal's anchor
   buildOpenAdaptive,
   buildOpenAtStrikes,
   selectCoverGeometric,

@@ -46,12 +46,13 @@ verbatim from `server/src/candle-spread/backtest-baselines.csv`.
 | **[v31](v31.md)** | The plain state rule at seven markers (control for v30 / v32) | the same state at 09:45 / 10:00 / 10:30 / 11:00 / 11:30 / 12:00 / 13:00 | none | `stateRule:'plain7'`, centred strikes | **Simulate-only** (2026-12-07) |
 | **[v32](v32.md)** | The state rule only when a second fact agrees (four themes) | v31's markers; bull after a down close, dip after a green-above first hour, big gap up; bear with a clean downtrend | none | `stateRule:'themes7'`, centred strikes | **Simulate-only** (2026-12-07) |
 | **[v30tp / v31tp / v32tp](v30tp-v32tp.md)** | v30 / v31 / v32 with profit taken by **offsetting, never closing**: one resting tent per open that locks 30% of the width | the parent's | one tent on the open's short strike at `W - open - 0.30 W`; never repriced; nothing else | `lockCover`, `continuousCoverMinLockFrac 0.30`, `coverGeometry 'tent'` | **Simulate-only** (2026-12-08) |
+| **[v40 / v41 / v42](v40-v42.md)** | "Agg rows": the Aggregated Analysis table's colour runs, read as seen (built at the user's request; the study found no edge) | bull when a green run stops, bear when a red one does; strikes centred on the last coloured row's value; bull at 0.55 W or less, bear at 0.50 W | v40 none; v41 a tent at the mark when a blue run stops; v42 also re-opens toward the bias at a later blue stop | `aggRule`, `openAnchor`, `capFracBear`, `signalCover`, `coverPriceMode 'mark'` | **Simulate-only** (2026-12-16) |
 
 Shapes per family: `-10/-20/-40` (governed), `-W-unc` (uncapped twin, diagnostic), `-20-cATM/-40-cATM` (centred
 strikes; not on v21; v20 also has `-20-cATM-unc/-40-cATM-unc`), and `-f50/-f55/-f60` on v21. Source: `index.js` `FAMILIES`, `buildFeatureFamilies`,
 `buildNaturalFamilies`, `buildOpensOnlyFamilies`, `buildStateFamilies`. v30 / v31 / v32 exist as `-10/-20/-40` and `-W-unc` only:
 they are centred on the price at every width, so there is no separate `-cATM` shape; v30tp / v31tp / v32tp copy those
-shapes (184 live variants since 2026-12-08).
+shapes (184 live variants since 2026-12-08). v40 / v41 / v42 exist as `-10/-20/-40` and `-W-unc` too (202 live variants since 2026-12-16).
 
 **Reopen after a quick cover (signals.md E2)** is on for every v0–v9 variant at every width, `-unc` and `-cATM`
 included, and v9sg/v9ob inherit it from v9 (2026-11-06; until then v7-10, v8 and v9 only). Not on v12/v13/v20/v21.

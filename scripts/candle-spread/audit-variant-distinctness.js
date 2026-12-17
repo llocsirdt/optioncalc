@@ -89,7 +89,11 @@ for (const v of runs) for (const k of Object.keys(v)) {
 //   lockCover (v30tp-v32tp, 2026-12-08): optsFor hands it to opensOnlyOpts, which keeps the resting tent's options for
 //   it; live, the tent itself is continuousCover + continuousCoverMinLockFrac (read by the trader).
 const READ_ELSEWHERE = { stateRule: ['index.js', path.join('backtest', 'backtest-v6-5m.js')],
-  lockCover: [path.join('backtest', 'opts-for.js')] };
+  lockCover: [path.join('backtest', 'opts-for.js')],
+  //   aggRule (v40-v42, 2026-12-16): index.processGroup builds the 1m table for runs that carry it; runDay5m does the
+  //   same in the backtest. signalCover: optsFor hands it to opensOnlyOpts, which keeps the signal-cover options.
+  aggRule: ['index.js', path.join('backtest', 'backtest-v6-5m.js')],
+  signalCover: [path.join('backtest', 'opts-for.js')] };
 const readElsewhere = (k) => {
   const files = READ_ELSEWHERE[k];
   return !!files && files.every((f) => { try { return new RegExp(`\\.${k}\\b`).test(fs.readFileSync(path.join(SRC, f), 'utf8')); } catch (e) { return false; } });

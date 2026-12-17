@@ -280,10 +280,32 @@ function stateDailyFor(d) {
   return _stateDaily.get(d) || null;
 }
 
+// AGG ROWS (v40-v42, 2026-12-16): the day's 1m Aggregated-Analysis table. The 5m datasets carry no 1-minute history, so
+// it comes from the research loader (scripts/ndx-research/agg-rows-data.js: Kaggle /NQ 1m 2022-12..2025-12 + the 2026
+// capture), built once per process. A day the loader does not have (or the first day after a hole in it) gets none,
+// and the signal then does nothing that day and says why.
+let _agg = null;
+function aggDayFor(d) {
+  if (_agg === null) {
+    try {
+      const { load } = require('../ndx-research/agg-rows-data');
+      const AG = require('../../server/src/candle-spread/signals/agg-rows');
+      const { c1, days: ad } = load();
+      _agg = { b: AG.build(c1), c1, by: new Map(ad.map((x) => [x.d, x])) };
+    } catch (e) { console.error('agg rows: 1m history unavailable —', e && e.message); _agg = false; }
+  }
+  if (!_agg) return null;
+  const SR = require('../../server/src/candle-spread/signals/state-rule');
+  const rb = d.bars.find((b) => { const m = etMin(b.dt); return m >= 570 && m < 960; });
+  const x = rb ? _agg.by.get(SR.etOf(rb.dt).date) : null;
+  return x && x.warm ? { b: _agg.b, c: _agg.c1, s: x.s, e: x.e } : null;
+}
+
 function computeVariant(run) {
   const fn = wrap(run), opts = optsFor(run);
   const results = days.map(d => runDay5m(d.bars, fn, opts.natural ? { ...opts, rthCtx: rthCtxFor(d) }
-    : opts.stateRule ? { ...opts, stateDaily: stateDailyFor(d) } : opts));
+    : opts.stateRule ? { ...opts, stateDaily: stateDailyFor(d) }
+    : opts.aggRule ? { ...opts, aggDay: aggDayFor(d) } : opts));
   const daily = results.map(r => r.terminal);
   const s = stats(daily);
   // RISK/POTENTIAL metrics averaged across days: risk-curve extremes + trades/day + real capital deployed.

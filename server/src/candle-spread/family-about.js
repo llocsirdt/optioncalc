@@ -113,6 +113,25 @@ const FAMILY = {
       + 'the market never carries that far stays uncovered to the 16:00 NDX close.',
     shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal, '
       + 're-struck after 10 min at its cap), the leg ledger, the 09:30-15:55 action window, and the one resting tent. Nothing else.' }])),
+  // AGG ROWS (2026-12-16; SIMULATE-ONLY). The user's reading of the index page's Aggregated Analysis table. Built at
+  // their request after the study found the table only predicts in hindsight (its rows repaint for up to 15 minutes).
+  ...Object.fromEntries([
+    ['v40', 'agg rows, opens only', 'Nothing: no covers, hedges, give-up or floor guards; every open settles at the 16:00 NDX close.', ''],
+    ['v41', 'agg rows, tent when blue stops', 'When a blue run stops (rows back at the middle bands), every uncovered position gets its tent — the opposite spread on '
+      + 'its short strike, bought at the mark. An opening trade; nothing is ever sold to close. No ladder, give-up or stall cover.', ''],
+    ['v42', 'agg rows, tent when blue stops, re-open', 'As v41. And when a blue run stops with nothing uncovered and a position on the bias side already covered, a new '
+      + 'spread is opened toward the last bias (the last green / red run today), centred on the last blue row\'s value.', ' Blue stops alternate: cover, then open again.'],
+  ].map(([fam, name, cover, extra]) => [fam, {
+    name,
+    what: 'Opens a bull spread when a run of green rows in the Aggregated Analysis table stops, and a bear spread when a run of red rows does.'
+      + `${extra} Simulate-only — runs to be watched: the 2026-12-16 study found no edge in this rule when the table is read as it stood at the time.`,
+    open: 'At a 5m close, on the 1m table AS SEEN at that close: a run of 3+ green rows (BB Σ >= 2: stretched down to the lower bands on 1m + 5m + 15m) '
+      + 'followed by 2+ rows that are not green -> bull; the same with red (BB Σ <= -2) -> bear. Signals on /NQ regular-session rows. The spread is '
+      + 'CENTRED ON THE LAST COLOURED ROW\'S VALUE (moved onto NDX by the basis), not on the current price. Price rule: bull at 0.55 x width or less, '
+      + 'bear at 0.50 x width or less; a dearer spread rests at that price and is cancelled after 10 minutes.',
+    cover,
+    shared: 'Kept: day-loss cap on opens (none on -unc), the open walk ladder (one working open, cancelled on a reversal), the leg ledger, '
+      + 'the 09:30-15:55 action window. No at-the-money fallback. Nothing else.' }])),
 };
 // Everything below the signal is shared by every strategy (see docs/strategies/README.md).
 const SHARED = 'Shared by all: day-loss governor, placement G (deepest ITM inside a price band), open ladder, '

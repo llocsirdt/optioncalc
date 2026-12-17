@@ -114,6 +114,12 @@ function optsFor(v, env) {
   // STATE RULE (v30-v32, signals/state-rule.js): runDay5m builds the signal's day context when this is set; the 20
   // prior session closes are per-day data, so the CALLER adds opts.stateDaily (build-backtest-baselines stateDailyFor).
   if (v.stateRule != null) o.stateRule = v.stateRule;
+  // agg-rows families (v40-v42, 2026-12-16): the rule (runDay5m hands the signal its 1m table; opts.aggDay comes from the
+  // caller), the anchored open, the bear spreads' own price ceiling (consumed by the geo below), and covers paid at the mark.
+  if (v.aggRule != null) o.aggRule = v.aggRule;
+  if (v.openAnchor != null) o.openAnchor = v.openAnchor;
+  if (v.capFracBear != null) o.capFracBear = v.capFracBear;
+  if (v.coverPriceMode != null) o.coverPriceMode = v.coverPriceMode;
   if (v.stallCoverMin != null) o.stallCoverMin = v.stallCoverMin;       // cover a stalled position at break-even (every roster variant, live too, since 2026-10-08)
   if (v.stallCoverPts != null) o.stallCoverPts = v.stallCoverPts;
   if (v.minLockCurve != null) o.minLockCurve = v.minLockCurve;          // backtest study: minLock by time of day
@@ -216,7 +222,7 @@ function optsFor(v, env) {
     : (env && env.legacyRounding === true) ? null : 0;
   o.geo = v.adaptiveGeo
     ? makeAdaptiveGeo({ width: w || 20, incr: 10, maxDebitFrac: cf != null ? cf : 0.65, maxItmStrikes: v.maxItmStrikes != null ? v.maxItmStrikes : 3, orderSlipTicks: slip, minDebitFrac: v.minDebitFrac || 0, maxOtmStrikes: v.maxOtmStrikes || 0, overCapBelow: v.openOverCapBelow != null ? v.openOverCapBelow : null })
-    : makeGeo({ width: w || 20, shift: sh, capFrac: cf != null ? cf : undefined, orderSlipTicks: slip, minDebitFrac: v.minDebitFrac || 0, overCapBelow: v.openOverCapBelow != null ? v.openOverCapBelow : null });
+    : makeGeo({ width: w || 20, shift: sh, capFrac: cf != null ? cf : undefined, capFracBear: v.capFracBear != null ? v.capFracBear : null, orderSlipTicks: slip, minDebitFrac: v.minDebitFrac || 0, overCapBelow: v.openOverCapBelow != null ? v.openOverCapBelow : null });
   // PRICE-TARGET PLACEMENT (v21, v.openPriceTarget = f): the strike priced closest to f x W (price-target.js, shared
   // with the live trader); capFrac carries the walk cap fraction (f + parent capFrac - 0.50).
   if (v.openPriceTarget != null) o.geo = makePriceTargetGeo({ width: w || 20, incr: v.strikeIncrement || 10, f: v.openPriceTarget, walkCapFrac: cf });
@@ -242,11 +248,11 @@ function optsFor(v, env) {
       // minDebitFrac is consumed by the geo builders above (a price floor under capFrac).
       'minDebitFrac', 'maxOtmStrikes',
       // opensOnly is applied just below (the whitelist); openPriceTarget is consumed by the geo above.
-      'opensOnly', 'openPriceTarget', 'lockCover']   // lockCover: read just below, with opensOnly
+      'opensOnly', 'openPriceTarget', 'lockCover', 'signalCover']   // lockCover / signalCover: read just below, with opensOnly
       .concat(noWings ? WING_KEYS : []));
   // OPENS ONLY (v20 / v21): the same whitelist the 2026-10-21 sweep applied to its parent's opts — no covers or hedges
   // of any kind; the risk cap (lossMax, absent on -unc), the open walk ladder, placement and the leg ledger are kept.
-  if (v.opensOnly === true) return OO.opensOnlyOpts(o, { capped: v.lossMax != null, lockCover: v.lockCover === true });
+  if (v.opensOnly === true) return OO.opensOnlyOpts(o, { capped: v.lossMax != null, lockCover: v.lockCover === true, signalCover: v.signalCover === true });
   return o;
 }
 

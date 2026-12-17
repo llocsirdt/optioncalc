@@ -29,7 +29,14 @@ const KEEP = ['rthActionOnly', 'trackCapital', 'intradayIV', 'ivSkew', 'bidirect
   'ladderStepSeconds', 'ladderStepPoints', 'ladderSteps', 'ladderStepDollars',
   'enforceLegUniqueness', 'legMaxShift', 'legMaxWing', 'openNeverOtm', 'firstActionMin', 'fillThroughTicks', 'fillThroughTicksOpen',
   // state-rule families (v30-v32): tells runDay5m to hand the signal its day context (opts.stateDaily comes from the caller)
-  'stateRule'];
+  'stateRule',
+  // agg-rows families (v40-v42): the rule (runDay5m hands the signal its 1m table; opts.aggDay comes from the caller),
+  // the anchored open and the bear spreads' own price ceiling
+  'aggRule', 'openAnchor', 'capFracBear'];
+// SIGNAL COVER (v41 / v42, 2026-12-16): an opens-only run whose signal may also say "cover" (a blue run stopped). The
+// cover is the tent, paid at the mark when the signal fires; nothing else from the cover toolbox runs. These are that
+// one path's options: the selector and geometry, mark pricing, and the fill model every family's covers use.
+const SIGNAL_COVER_KEEP = ['coverSelector', 'coverGeometry', 'coverPriceMode', 'fillThroughTicksCover', 'simFillAtLimit', 'coverFillAtResting', 'coverNeverLower'];
 // the resting tent of a lockCover variant: the continuous cover at its lock price, its geometry, and the fill model
 // every other family's covers use (through ticks, booked at the resting price, never walked down)
 const LOCK_KEEP = ['continuousCover', 'continuousCoverMinLockFrac', 'coverGeometry', 'coverSelector', 'fillThroughTicksCover',
@@ -37,7 +44,7 @@ const LOCK_KEEP = ['continuousCover', 'continuousCoverMinLockFrac', 'coverGeomet
 
 // o = optsFor(v9 run, env). capped=false -> the -unc twin (no governor). lockCover=true -> the resting tent is kept
 // (LOCK_KEEP) and the per-position cover path stays on for it. Returns new opts; o is not mutated.
-function opensOnlyOpts(o, { capped = true, lockCover = false } = {}) {
+function opensOnlyOpts(o, { capped = true, lockCover = false, signalCover = false } = {}) {
   const out = {};
   for (const k of KEEP) if (o[k] !== undefined) out[k] = o[k];
   // THE OPEN WALK IS KEPT, so its switch must survive the whitelist. The engine walks an open when opts.openLadder is
@@ -51,6 +58,10 @@ function opensOnlyOpts(o, { capped = true, lockCover = false } = {}) {
     if (o.continuousCover !== true || !(o.continuousCoverMinLockFrac > 0)) throw new Error('opens-only lockCover needs continuousCover and a positive continuousCoverMinLockFrac');
     for (const k of LOCK_KEEP) if (o[k] !== undefined) out[k] = o[k];
     out.lockCover = true;
+  } else if (signalCover) {
+    // the signal's own covers only: the per-position path stays on for them, and nothing rests a cover by itself
+    for (const k of SIGNAL_COVER_KEEP) if (o[k] !== undefined) out[k] = o[k];
+    out.signalCover = true;
   } else out.perPositionCovers = false;
   out.coverToStack = false;
   if (capped && o.lossMax != null && o.lossMax < Infinity) out.lossMax = o.lossMax;   // no lossTarget -> no reduce-risk actions
@@ -115,4 +126,4 @@ function opensOnlyVariant(parent, { name, label, capped = true, signalFn, extra 
   return Object.assign(v, extra);
 }
 
-module.exports = { opensOnlyOpts, guardsFor, KEEP, LOCK_KEEP, ROSTER_KEEP, ROSTER_OFF, opensOnlyVariant };
+module.exports = { opensOnlyOpts, guardsFor, KEEP, LOCK_KEEP, SIGNAL_COVER_KEEP, ROSTER_KEEP, ROSTER_OFF, opensOnlyVariant };

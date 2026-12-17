@@ -73,10 +73,12 @@ function openLimitOf(mark, slipTicks, cap, legacyRound) {
 // the cheapest placement at (cap - overCapBelow) and let the open ladder walk it to the cap; it fills only if the
 // market comes to it. Mirrors trader.buildOpenAtStrikes({ allowOverCap }).
 const overCapLimit = (cap, below) => Math.max(TICK, Math.floor((round2(cap) - Math.max(0, below)) / TICK + 1e-9) * TICK * 100 / 100);
-function makeGeo({ width, incr = 10, shift = 0, capFrac = 0.65, orderSlipTicks = 0, minDebitFrac = 0, overCapBelow = null }) {
-  const cf = capFrac;
-  function buildOpen(side, S, tau, iv) {
-    const center = Math.floor(S / incr) * incr;
+// capFracBear: a price ceiling of its own for bear spreads (v40-v42: bull 0.55 W, bear 0.50 W); null = capFrac.
+// buildOpen's 5th argument is an ANCHOR price: the strikes are centred on it instead of S, and still priced at S.
+function makeGeo({ width, incr = 10, shift = 0, capFrac = 0.65, capFracBear = null, orderSlipTicks = 0, minDebitFrac = 0, overCapBelow = null }) {
+  function buildOpen(side, S, tau, iv, anchor) {
+    const cf = side === 'bear' && capFracBear != null ? capFracBear : capFrac;
+    const center = Math.floor((anchor != null ? anchor : S) / incr) * incr;
     let lo, hi;
     if (side === 'bull') { hi = center + width / 2 - shift; lo = hi - width; }   // short C@hi, long C@lo
     else { lo = center - width / 2 + shift; hi = lo + width; }                    // short P@lo, long P@hi
@@ -101,7 +103,7 @@ function makeGeo({ width, incr = 10, shift = 0, capFrac = 0.65, orderSlipTicks =
   const coverLegs = (side, shortStrike) => side === 'bull'
     ? [{ side: 'short', type: 'P', strike: shortStrike }, { side: 'long', type: 'P', strike: shortStrike + width }]
     : [{ side: 'short', type: 'C', strike: shortStrike }, { side: 'long', type: 'C', strike: shortStrike - width }];
-  return { WIDTH: width, buildOpen, coverLegs, capFrac: cf, minDebitFrac };
+  return { WIDTH: width, buildOpen, coverLegs, capFrac, capFracBear, minDebitFrac };
 }
 
 // ── ADAPTIVE (time-of-day) STRIKE PLACEMENT ─────────────────────────────────────────────────────────
