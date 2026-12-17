@@ -49,13 +49,14 @@ function trendScore(candles) {
 const colourOf = (bbSum) => (bbSum >= GREEN ? 'green' : bbSum <= RED ? 'red' : (bbSum >= -BLUE && bbSum <= BLUE) ? 'blue' : null);
 
 // candles: chronological regular-session 1m candles { day:'YYYY-MM-DD', m: ET start minute, open, high, low, close }.
-// Returns per-minute arrays (see the header): bb1, tr1, p5bb, p5tr, p15bb, p15tr, e5, e15.
+// Returns per-minute arrays (see the header): bb1, tr1, p5bb, p5tr, p15bb, p15tr, e5, e15, and n15 = how many 15m
+// candles were complete before the row's own (the row's scores are real from n15 >= 19: twenty 15m closes).
 function build(candles) {
   const n = candles.length;
   const out = { n, bb1: new Float64Array(n), tr1: new Float64Array(n), p5bb: new Float64Array(n), p5tr: new Float64Array(n),
-    p15bb: new Float64Array(n), p15tr: new Float64Array(n), e5: new Int32Array(n), e15: new Int32Array(n) };
+    p15bb: new Float64Array(n), p15tr: new Float64Array(n), e5: new Int32Array(n), e15: new Int32Array(n), n15: new Int32Array(n) };
   const closes1 = [], tail1 = [];
-  const tf = [5, 15].map((mins) => ({ mins, key: null, cur: null, closes: [], tail: [], start: 0 }));
+  const tf = [5, 15].map((mins) => ({ mins, key: null, cur: null, closes: [], tail: [], start: 0, done: 0 }));
   for (let i = 0; i < n; i++) {
     const c = candles[i];
     closes1.push(c.close); if (closes1.length > BB_PERIOD) closes1.shift();
@@ -64,12 +65,12 @@ function build(candles) {
     for (const t of tf) {
       const key = `${c.day}_${Math.floor(c.m / t.mins) * t.mins}`;
       if (key !== t.key) {   // the bucket before is complete: it joins the history, and its rows learn their last minute
-        if (t.cur) { t.closes.push(t.cur.close); if (t.closes.length > BB_PERIOD) t.closes.shift(); t.tail.push(t.cur); if (t.tail.length > TREND_STEPS) t.tail.shift();
+        if (t.cur) { t.done++; t.closes.push(t.cur.close); if (t.closes.length > BB_PERIOD) t.closes.shift(); t.tail.push(t.cur); if (t.tail.length > TREND_STEPS) t.tail.shift();
           const e = t.mins === 5 ? out.e5 : out.e15; for (let k = t.start; k < i; k++) e[k] = i - 1; }
         t.key = key; t.cur = { high: c.high, low: c.low, close: c.close }; t.start = i;
       } else { t.cur.high = Math.max(t.cur.high, c.high); t.cur.low = Math.min(t.cur.low, c.low); t.cur.close = c.close; }
       const bb = bbScore(t.closes.concat([t.cur.close])), tr = trendScore(t.tail.concat([t.cur]));
-      if (t.mins === 5) { out.p5bb[i] = bb; out.p5tr[i] = tr; } else { out.p15bb[i] = bb; out.p15tr[i] = tr; }
+      if (t.mins === 5) { out.p5bb[i] = bb; out.p5tr[i] = tr; } else { out.p15bb[i] = bb; out.p15tr[i] = tr; out.n15[i] = t.done; }
     }
   }
   for (const t of tf) { const e = t.mins === 5 ? out.e5 : out.e15; for (let k = t.start; k < n; k++) e[k] = n - 1; }
@@ -82,6 +83,14 @@ function rowAt(b, i, T = Infinity) {
   return { bbSum, trendSum, bb1: b.bb1[i], bb5: b.p5bb[a], bb15: b.p15bb[c], tr1: b.tr1[i], tr5: b.p5tr[a], tr15: b.p15tr[c], colour: colourOf(bbSum) };
 }
 const bbSumAt = (b, i, T = Infinity) => b.bb1[i] + b.p5bb[Math.min(T, b.e5[i])] + b.p15bb[Math.min(T, b.e15[i])];
+const warm = (b, i) => b.n15[i] >= BB_PERIOD - 1;
+// THE AS-SEEN STRIP of row i (the drawer's "Seen" column): its colour at each minute from the minute it appeared until
+// its 15m candle closed (or the newest row, while that candle is still open) — 'g' | 'r' | 'b' | '-' per minute, at
+// most 15. The last character of a closed candle's strip is the row's settled colour.
+function seenStrip(b, i) {
+  let s = ''; for (let T = i; T <= b.e15[i]; T++) { const c = colourOf(bbSumAt(b, i, T)); s += c ? c[0] : '-'; }
+  return s;
+}
 
 /**
  * A COLOUR RUN THAT HAS JUST STOPPED, as seen at minute T. True when the last `wait` rows (T-wait+1 .. T) are NOT
@@ -96,4 +105,4 @@ function runStopped(b, T, colour, { wait = 2, minRun = 2, from = 0 } = {}) {
   return run >= minRun ? { anchor: a, run } : null;
 }
 
-module.exports = { GREEN, RED, BLUE, BB_PERIOD, TREND_STEPS, bbScore, trendScore, colourOf, build, rowAt, bbSumAt, runStopped };
+module.exports = { GREEN, RED, BLUE, BB_PERIOD, TREND_STEPS, bbScore, trendScore, colourOf, build, rowAt, bbSumAt, warm, seenStrip, runStopped };

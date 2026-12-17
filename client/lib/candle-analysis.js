@@ -395,6 +395,29 @@ function displayCandleAnalysis(divId, candleData, timeframe) {
 }
 
 /**
+ * THE "SEEN" STRIP (2026-12-16). A row takes the scores of the 5m and 15m candles that contain it, and those are still
+ * forming, so its colour can change for up to 15 minutes. The server sends, per row, its colour at each of those
+ * minutes ('g' | 'r' | 'b' | '-'); this draws them 3px per minute, oldest on the left, in a 45px cell.
+ * @param {string|null} seen - one character per minute the row was still repainting (at most 15)
+ * @returns {string} the cell's HTML
+ */
+const SEEN_COLOURS = { g: 'rgb(40, 167, 69)', r: 'rgb(220, 53, 69)', b: 'rgb(13, 110, 253)', '-': '#cfcfcf' };
+const SEEN_NAMES = { g: 'green', r: 'red', b: 'blue', '-': 'none' };
+function seenStripCell(seen) {
+  const cell = (inner, title) => `<td class="seen-cell" style="background: #fff; padding: 0 2px;"${title ? ` title="${title}"` : ''}><div style="width: 45px; height: 10px; background: #f3f3f3;">${inner}</div></td>`;
+  if (!seen) return cell('', '');
+  const stops = [];
+  for (let k = 0; k < seen.length;) {
+    let j = k; while (j < seen.length && seen[j] === seen[k]) j++;
+    stops.push(`${SEEN_COLOURS[seen[k]] || SEEN_COLOURS['-']} ${3 * k}px ${3 * j}px`);
+    k = j;
+  }
+  const changes = [...seen].filter((ch, k) => k > 0 && ch !== seen[k - 1]).length;
+  const title = `as seen, minute by minute: ${[...seen].map((ch) => SEEN_NAMES[ch] || 'none').join(', ')} (${changes} change${changes === 1 ? '' : 's'})`;
+  return cell(`<div class="seen-strip" style="width: ${3 * seen.length}px; height: 10px; background: linear-gradient(to right, ${stops.join(', ')});"></div>`, title);
+}
+
+/**
  * Display aggregated analysis table
  * @param {string} divId - The div ID to update
  * @param {Object} aggregatedData - Aggregated analysis data
@@ -448,6 +471,7 @@ function displayAggregatedAnalysis(divId, aggregatedData) {
         <td>${bbScore5m !== null ? bbScore5m.toFixed(2) : '--'}</td>
         <td>${trendScore15m !== null ? trendScore15m : '--'}</td>
         <td>${bbScore15m !== null ? bbScore15m.toFixed(2) : '--'}</td>
+        ${seenStripCell(candle.seen)}
       </tr>
     `;
   }
@@ -475,6 +499,7 @@ function displayAggregatedAnalysis(divId, aggregatedData) {
               <th>5m BB</th>
               <th>15m T</th>
               <th>15m BB</th>
+              <th title="This row's colour at each minute until its 15-minute candle closed: 3px per minute, oldest on the left">Seen</th>
             </tr>
           </thead>
           <tbody>

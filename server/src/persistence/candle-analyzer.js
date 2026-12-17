@@ -1178,6 +1178,20 @@ function filterTimeframe(candleData, timeframe) {
 }
 
 /**
+ * The as-seen strip of every 1m row (newest first, like the input): 'g' | 'r' | 'b' | '-' per minute the row was
+ * still repainting, or null while the 15m bands have too little history behind them (the oldest ~300 rows).
+ */
+function seenStrips(candles1mNewestFirst) {
+  const AG = require('../candle-spread/signals/agg-rows');
+  const chron = [...candles1mNewestFirst].reverse().map((c) => {
+    const est = new Date(new Date(c.datetime).toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    return { day: est.toDateString(), m: est.getHours() * 60 + est.getMinutes(), open: c.open, high: c.high, low: c.low, close: c.close };
+  });
+  const b = AG.build(chron);
+  return chron.map((_, i) => (AG.warm(b, i) ? AG.seenStrip(b, i) : null)).reverse();
+}
+
+/**
  * Create aggregated analysis combining 1m candles with 5m and 15m scores
  * Each 1m candle gets the BB score and trend score from its corresponding 5m and 15m candles
  */
@@ -1248,6 +1262,13 @@ function createAggregatedAnalysis(candleData) {
     };
   });
   
+  // THE "SEEN" COLUMN (2026-12-16): each row's colour at every minute until its 15m candle closed, from the 1m candles
+  // alone (candle-spread/signals/agg-rows.js). Never allowed to break the table: a failure leaves the rows without it.
+  try {
+    const strips = seenStrips(candles1m);
+    for (let i = 0; i < aggregatedCandles.length; i++) aggregatedCandles[i].seen = strips[i];
+  } catch (e) { console.error('seen strips failed:', e && e.message); }
+
   console.log(`🔄 ✅ Created aggregated analysis with ${aggregatedCandles.length} candles`);
   
   return {
@@ -1373,6 +1394,8 @@ async function getMinuteBars(symbol, { frequency = 30, days = 45, endDate = Date
 
 module.exports = {
   analyzeCandles,
+  createAggregatedAnalysis,
+  seenStrips,
   getRaw1m,
   getMinuteBars,
   createWorkingData,
