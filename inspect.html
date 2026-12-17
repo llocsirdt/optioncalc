@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategy Inspector</title>
+<link rel="stylesheet" href="client/nq-chart.css">
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<script>
+// The SAME chart as index / debug (client/lib/nq-chart.js), fed the candles the backtest engine itself read on the
+// chosen date: it runs static (no fetch, no poll) and this page hands the series in. Its own preferences key, so the
+// timeframe picked here neither inherits nor overwrites the index page's.
+window.NQ_CHART_STATIC = true;
+window.NQ_CHART_PREFS_KEY = 'nqChartPrefs.inspector.v1';
+try { if (!localStorage.getItem(window.NQ_CHART_PREFS_KEY)) localStorage.setItem(window.NQ_CHART_PREFS_KEY, JSON.stringify({ timeframe: '5m', lineTfs: ['5m', '15m', '60m'], visibleBars: 90 })); } catch (e) { /* private mode */ }
+</script>
+<script src="client/lib/nq-chart.js"></script>
+<script src="client/lib/strategy-inspector.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#222; --muted:#888; --grid:#e6e6e6; --bull:#1b8a7e; --bear:#d32f2f; --hedge:#7e57c2; --sel:#fff6d8; }
+  * { box-sizing:border-box; }
+  html, body { max-width:100%; overflow-x:hidden; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.4 -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { border-bottom:1px solid var(--grid); padding:6px 12px; }
+  header .hrow { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  header .hrow + .hrow { margin-top:6px; }
+  header h1 { font-size:14px; margin:0; font-weight:700; white-space:nowrap; }
+  header h1 .ver { font:10px ui-monospace, monospace; color:var(--muted); font-weight:400; }
+  a { color:#1565c0; }
+  button, select, input[type=date] { font:12px sans-serif; padding:3px 8px; border:1px solid #ccc; border-radius:4px; background:#f7f7f7; }
+  button { cursor:pointer; } button:disabled { opacity:.45; cursor:default; }
+  button.on { background:#333; color:#fff; border-color:#333; }
+  select#variant { max-width:340px; }
+  .quiet, .meta { color:var(--muted); }
+  .pos { color:var(--bull); } .neg { color:var(--bear); } .flat { color:var(--fg); }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  #status { padding:8px 12px; color:var(--muted); } #status:empty { display:none; } #status.err { color:var(--bear); }
+  #about { font-size:12px; color:#444; max-width:1100px; } #about b { color:var(--fg); }
+  #source { font-size:11px; color:var(--muted); } #source b { color:#444; } #source .ok { color:var(--bull); } #source .bad { color:var(--bear); font-weight:600; }
+  .si-warn { font-size:12px; color:#7a5a00; background:#fff8e1; border:1px solid #f0dfa6; border-radius:4px; padding:4px 8px; margin:4px 0; }
+  .si-chip { display:inline-flex; gap:5px; align-items:baseline; border:1px solid var(--grid); border-radius:4px; padding:2px 7px; margin:0 4px 4px 0; font-size:12px; }
+  .si-chip .k { color:var(--muted); font-size:11px; }
+  main { display:flex; align-items:flex-start; gap:0; } main[hidden] { display:none; }
+  #left { flex:1 1 auto; min-width:0; padding:8px 12px; }
+  #right { flex:0 0 440px; max-width:440px; border-left:1px solid var(--grid); padding:8px 12px; position:sticky; top:0; max-height:100vh; overflow:auto; }
+  @media (max-width:1000px) { main { display:block; } #right { max-width:none; border-left:0; border-top:1px solid var(--grid); position:static; max-height:none; } }
+  #nq-chart { height:480px; }
+  #nq-chart-container { border:0; }
+  .legend { font:11px ui-monospace, Menlo, monospace; color:var(--muted); display:flex; flex-wrap:wrap; gap:3px 14px; margin:4px 0 8px; }
+  .legend b { font-weight:400; color:var(--fg); }
+  .tabs { display:flex; gap:6px; align-items:center; margin:6px 0; flex-wrap:wrap; }
+  .tblwrap { overflow:auto; max-height:420px; border:1px solid var(--grid); border-radius:4px; }
+  table { border-collapse:collapse; }
+  table.si-bars, table.si-orders { width:100%; font:11px ui-monospace, Menlo, monospace; }
+  table.si-bars th, table.si-orders th, table.si-ind th { position:sticky; top:0; background:#fafafa; text-align:left; color:var(--muted); font-weight:600; padding:3px 6px; border-bottom:1px solid var(--grid); white-space:nowrap; }
+  table.si-bars th.num, table.si-orders th.num, table.si-ind th.num { text-align:right; }
+  table.si-bars td, table.si-orders td { padding:2px 6px; border-bottom:1px solid #f2f2f2; vertical-align:top; }
+  table.si-bars tr, table.si-orders tr { cursor:pointer; }
+  table.si-bars tbody tr:hover, table.si-orders tbody tr:hover { background:#f6f9fc; }
+  table.si-bars tr.cur, table.si-orders tr.cur { background:var(--sel) !important; }
+  table.si-bars td.t { white-space:nowrap; } table.si-bars td.nq { color:var(--muted); }
+  table.si-bars .q { font-size:8px; color:#00838f; border:1px solid #9ad3d9; border-radius:2px; padding:0 2px; margin-left:3px; vertical-align:1px; }
+  table.si-bars td.sig { white-space:nowrap; } table.si-bars .why, table.si-orders .why { color:#444; }
+  body.only-acted table.si-bars tbody tr:not(.acted):not(.fired):not(.cur) { display:none; }
+  .si-act { display:inline-block; margin-right:10px; white-space:nowrap; }
+  .si-act.bull { color:var(--bull); } .si-act.bear { color:var(--bear); } .si-act.neutral { color:var(--hedge); } .si-act.refused { color:var(--muted); }
+  .si-side { font:10px ui-monospace, monospace; padding:0 5px; border-radius:3px; border:1px solid; text-transform:uppercase; white-space:nowrap; }
+  .si-side.bull { color:var(--bull); border-color:#9bd3cc; background:#e8f6f4; }
+  .si-side.bear { color:var(--bear); border-color:#efb1b1; background:#fdecec; }
+  .si-side.neutral, .si-side.hedge { color:var(--hedge); border-color:#cdbdea; background:#f3eefb; }
+  .si-side.cover { color:#8d6e00; border-color:#e2c36b; background:#fff8e1; }
+  .legs { font-family:ui-monospace, Menlo, monospace; white-space:nowrap; }
+  #detail h3 { font-size:14px; margin:0 0 2px; } #detail h4 { font-size:12px; margin:12px 0 4px; border-bottom:1px solid var(--grid); padding-bottom:2px; }
+  .si-px { font-size:12px; color:#444; }
+  .si-order { border:1px solid var(--grid); border-radius:5px; padding:6px 8px; margin:0 0 6px; }
+  .si-order.refused { background:#fafafa; }
+  .si-order .hd { font-size:12px; } .si-order .why { font-size:12px; margin-top:2px; }
+  ol.si-life { list-style:none; margin:6px 0 4px; padding:0; font-size:12px; }
+  ol.si-life li { display:flex; gap:6px; padding:1px 2px; border-radius:3px; cursor:pointer; }
+  ol.si-life li:hover { background:#f6f9fc; } ol.si-life li.here { background:var(--sel); }
+  ol.si-life .t { font-family:ui-monospace, monospace; color:var(--muted); flex:0 0 38px; }
+  ol.si-life .g { flex:0 0 12px; text-align:center; } ol.si-life .g.bull { color:var(--bull); } ol.si-life .g.bear { color:var(--bear); } ol.si-life .g.neutral { color:var(--hedge); }
+  .si-result { font-size:12px; border-top:1px dashed var(--grid); padding-top:4px; }
+  .si-sig { font-size:12px; margin-bottom:4px; }
+  .si-tracehd { font-size:12px; } .note { font-size:11px; margin:2px 0; }
+  .si-kv { font:11px ui-monospace, Menlo, monospace; display:flex; flex-wrap:wrap; gap:1px 10px; margin:3px 0; }
+  .si-kv .k { color:var(--muted); } .si-kv b { font-weight:600; } .si-kv.grp .gk { color:#00838f; font-weight:700; min-width:34px; }
+  table.si-trig { width:100%; font-size:12px; margin-top:4px; }
+  table.si-trig td { padding:3px 4px; border-top:1px solid #f2f2f2; vertical-align:top; } table.si-trig td.st { white-space:nowrap; width:1%; }
+  table.si-trig tr.off td { color:#aaa; }
+  .chip { font:10px ui-monospace, monospace; padding:0 5px; border-radius:3px; border:1px solid; white-space:nowrap; }
+  .chip.fired { color:#fff; background:var(--bull); border-color:var(--bull); } .chip.blocked { color:#8d6e00; background:#fff8e1; border-color:#e2c36b; }
+  .chip.met { color:#1565c0; background:#e3f2fd; border-color:#90caf9; } .chip.no { color:var(--muted); border-color:#ddd; } .chip.off { color:#bbb; border-color:#eee; }
+  .part { display:inline-block; font:11px ui-monospace, Menlo, monospace; margin:1px 8px 0 0; } .part.ok { color:var(--bull); } .part.bad { color:#b0b0b0; } .part b { font-weight:600; color:#555; }
+  table.si-ind { width:100%; font:11px ui-monospace, Menlo, monospace; } table.si-ind td { padding:2px 5px; border-bottom:1px solid #f2f2f2; white-space:nowrap; }
+  .si-band { display:inline-block; position:relative; width:46px; height:6px; background:linear-gradient(90deg,#d7ecea,#f2f2f2 50%,#f6dada); border-radius:3px; vertical-align:middle; }
+  .si-band i { position:absolute; top:-2px; width:2px; height:10px; background:#333; margin-left:-1px; } .si-band i.out { background:var(--bear); }
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <h1>Strategy Inspector <span class="ver">v3.20.0</span></h1>
+    <button id="prevDay" title="previous date in the data">◀</button>
+    <input type="date" id="date">
+    <button id="nextDay" title="next date in the data">▶</button>
+    <select id="variant" title="strategy"></select>
+    <button id="run" class="on">Run</button>
+    <span class="meta" id="range"></span>
+    <span style="flex:1"></span>
+    <a href="index.html">Calculator</a> <a href="compare.html">Compare</a> <a id="debugLink" href="debug.html">Debug (live)</a>
+  </div>
+  <div class="hrow"><div id="about"></div></div>
+  <div class="hrow"><div id="summary"></div></div>
+  <div class="hrow"><div id="source"></div></div>
+  <div id="warnings"></div>
+</header>
+<div id="status">Pick a date and a strategy.</div>
+<main id="main" hidden>
+  <div id="left">
+    <div id="nq-chart-container">
+      <div id="nq-chart-toolbar">
+        <span id="nq-chart-tf-buttons"></span>
+        <span id="nq-chart-ohlc" class="nq-chart-ohlc"></span>
+      </div>
+      <div id="nq-chart"></div>
+    </div>
+    <div class="legend">
+      <span><b>△</b> open placed</span><span><b>▲</b> open filled</span><span><b>✕</b> open cancelled / expired</span>
+      <span><b>◇</b> cover placed</span><span><b>◆</b> cover filled</span><span><b>■</b> hedge bought</span><span><b>⊖</b> open refused</span>
+      <span>green = bull, below the candle · red = bear, above · a mark sits on the candle that was closing when it happened</span>
+    </div>
+    <div class="tabs">
+      <button id="tabBars" class="on">Every 5-minute close</button>
+      <button id="tabOrders">Orders</button>
+      <label class="meta"><input type="checkbox" id="onlyActed"> only closes where a signal fired or the engine did something</label>
+      <label class="meta"><input type="checkbox" id="showStrikes" checked> draw the selected order's strikes</label>
+      <span class="meta">← → step through the closes</span>
+    </div>
+    <div class="tblwrap" id="listWrap"><div id="list"></div></div>
+  </div>
+  <aside id="right"><div id="detail"></div></aside>
+</main>
+<script>
+// What a strategy did on one date according to the backtest engine, and why. Every number comes from
+// /api/v1/candle-spread/inspect (server/src/candle-spread/backtest/inspect-day.js); this page only draws.
+// The 5m datasets are local-only, so this defaults to the local server when opened from file:// or localhost;
+// the deployed server can build about the last 48 days on demand.
+const IS_LOCAL_ORIGIN = (location.protocol === 'file:') || /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/.test(location.hostname);
+const _q = new URLSearchParams(location.search);
+const _proxy = _q.get('proxy');
+const LOCAL_BASE = 'http://localhost:3001', PROD_BASE = 'https://d1kbxyxn33vpw2.cloudfront.net';
+const BASE = _proxy === 'local' ? LOCAL_BASE : _proxy === 'remote' ? PROD_BASE : (IS_LOCAL_ORIGIN ? LOCAL_BASE : PROD_BASE);
+const PROXY_URL = BASE;   // nq-chart.js reads this global; unused in static mode but it must exist
+const SI = window.StrategyInspector;
+const $ = (id) => document.getElementById(id);
+
+let D = null, DATES = [], sel = { epoch: null, order: null }, tab = 'bars';
+
+function setStatus(msg, err) { const s = $('status'); s.textContent = msg || ''; s.className = err ? 'err' : ''; }
+
+// ── pickers ───────────────────────────────────────────────────────────────────────────────────────────────────
+async function loadPickers() {
+  const [vr, dr] = await Promise.all([
+    fetch(`${BASE}/api/v1/candle-spread/runs`).then((r) => r.json()).catch(() => null),
+    fetch(`${BASE}/api/v1/candle-spread/inspect/dates`).then((r) => r.json()).catch(() => null),
+  ]);
+  if (!vr || !Array.isArray(vr.variants)) { setStatus(`Could not reach the server at ${BASE}. Start the local server, or add ?proxy=remote to use the deployed one.`, true); return false; }
+  const groups = new Map();
+  for (const v of vr.variants) {
+    const fam = (v.about && v.about.family) || (/^(v\d+[a-z]*)-/.exec(v.variant) || [])[1] || 'other';
+    if (!groups.has(fam)) groups.set(fam, { name: (v.about && v.about.name) || '', list: [] });
+    groups.get(fam).list.push(v);
+  }
+  $('variant').innerHTML = [...groups.entries()].map(([fam, g]) =>
+    `<optgroup label="${SI.esc(fam)}${g.name ? ' — ' + SI.esc(g.name) : ''}">${g.list.map((v) => `<option value="${SI.esc(v.variant)}">${SI.esc(v.variant)} — ${SI.esc(v.label || '')}</option>`).join('')}</optgroup>`).join('');
+  DATES = (dr && dr.dates) || [];
+  $('range').textContent = DATES.length ? `data: ${DATES[0]} to ${DATES[DATES.length - 1]}` : 'no pre-built data on this server: the last ~48 days can be built on demand';
+  const want = _q.get('variant'); if (want && [...$('variant').options].some((o) => o.value === want)) $('variant').value = want;
+  $('date').value = _q.get('date') || DATES[DATES.length - 1] || new Date().toISOString().slice(0, 10);
+  return true;
+}
+function stepDay(dir) {
+  const cur = $('date').value;
+  if (DATES.length) {
+    const next = dir > 0 ? DATES.find((d) => d > cur) : [...DATES].reverse().find((d) => d < cur);
+    if (next) { $('date').value = next; run(); }
+    return;
+  }
+  const t = new Date(cur + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + dir); $('date').value = t.toISOString().slice(0, 10); run();
+}
+
+// ── run ───────────────────────────────────────────────────────────────────────────────────────────────────────
+async function run() {
+  const date = $('date').value, variant = $('variant').value;
+  if (!date || !variant) return;
+  setStatus(`Running ${variant} on ${date}…`);
+  $('run').disabled = true;
+  try {
+    const r = await fetch(`${BASE}/api/v1/candle-spread/inspect?date=${date}&variant=${encodeURIComponent(variant)}`);
+    const j = await r.json();
+    if (!r.ok) {
+      $('main').hidden = true; $('summary').innerHTML = ''; $('source').innerHTML = ''; $('warnings').innerHTML = ''; $('about').innerHTML = '';
+      // a weekend or holiday while stepping: say so and leave the pickers where they are
+      setStatus(j.error || j.message || `The server answered ${r.status}`, true);
+      return;
+    }
+    D = j; sel = { epoch: null, order: null };
+    history.replaceState(null, '', `?date=${date}&variant=${encodeURIComponent(variant)}${_proxy ? `&proxy=${_proxy}` : ''}`);
+    $('debugLink').href = `debug.html?date=${date}&variant=${encodeURIComponent(variant)}${_proxy ? `&proxy=${_proxy}` : ''}`;
+    render();
+    setStatus('');
+  } catch (e) { setStatus(`Failed to reach ${BASE}: ${e.message}`, true); }
+  finally { $('run').disabled = false; }
+}
+
+function render() {
+  $('main').hidden = false;
+  const a = D.about || {};
+  $('about').innerHTML = `<b>${SI.esc(D.variant)}</b> — ${SI.esc(D.label)}`
+    + (a.open ? ` · <b>Opens:</b> ${SI.esc(a.open)}` : '') + (a.cover ? ` · <b>Covers:</b> ${SI.esc(a.cover)}` : '');
+  $('summary').innerHTML = SI.summaryHtml(D);
+  $('source').innerHTML = SI.sourceHtml(D);
+  $('warnings').innerHTML = SI.warningsHtml(D);
+  // the chart: the engine's candles, then the marks; show the day's session
+  window.NQChart.setSeries(D.series, { basis: typeof D.basis === 'number' ? D.basis : 0, basisSource: '/NQ close − pricing close at the last 5m close' });
+  window.NQChart.setMarkers(D.markers, { onClick: onMarkClick, onCandle: onCandleClick });
+  window.NQChart.setLevels([]);
+  if (D.bars.length) window.NQChart.fitRange(D.bars[0].epoch - 20 * 60000, D.bars[D.bars.length - 1].epoch);
+  // lead with the first thing the engine did, so the panel is never empty on a day with orders
+  const first = D.markers[0];
+  select(first ? { epoch: first.epoch, order: first.order || null, markers: [first.id] } : { epoch: D.bars.length ? D.bars[0].epoch : null }, { scroll: false });
+}
+
+// ── selection: one 5-minute close, optionally led by one order ───────────────────────────────────────────────
+function select(s, opts) {
+  sel = { epoch: s.epoch, order: s.order || null };
+  const bar = D.bars.find((b) => b.epoch === sel.epoch);
+  const ids = s.markers || (bar ? bar.markers : []);
+  window.NQChart.setSelection({ epoch: sel.epoch, markers: ids });
+  drawStrikes(bar);
+  renderList();
+  $('detail').innerHTML = SI.detailHtml(D, sel);
+  $('detail').querySelectorAll('ol.si-life li').forEach((li) => li.onclick = () => {
+    const card = li.closest('.si-order');
+    select({ epoch: +li.dataset.epoch, order: card ? card.dataset.order : null });
+  });
+  if (!opts || opts.scroll !== false) {
+    const cur = $('list').querySelector('tr.cur');
+    if (cur) { const w = $('listWrap'); w.scrollTo({ top: cur.offsetTop - w.clientHeight / 2, behavior: 'smooth' }); }
+  }
+}
+// The selected order's strikes as lines on the chart (an NDX strike sits at strike + basis on the /NQ candles).
+function drawStrikes(bar) {
+  const o = sel.order && D.orders.find((x) => x.id === sel.order);
+  if (!o || !bar || !$('showStrikes').checked) { window.NQChart.setLevels([]); return; }
+  const col = o.side === 'bull' ? '#1b8a7e' : o.side === 'bear' ? '#d32f2f' : '#7e57c2';
+  const lv = o.legs.map((l) => ({ price: l.strike + bar.basis, label: `${l.side === 'long' ? '+' : '−'}${l.type}${l.strike}`, color: col, dash: l.side === 'long' ? null : '4 3', width: 1.3, opacity: 0.9 }));
+  for (const c of o.covers || []) for (const l of (c.filledLegs || c.legs)) {
+    if (!o.legs.some((x) => x.strike === l.strike)) lv.push({ price: l.strike + bar.basis, label: `cover ${l.side === 'long' ? '+' : '−'}${l.type}${l.strike}`, color: '#8d6e00', dash: '2 3', width: 1, opacity: 0.8 });
+  }
+  // the anchor is on the pricing series, like the strikes
+  if (o.anchor != null) lv.push({ price: o.anchor + bar.basis, label: 'anchor', color: '#555', dash: '1 3', width: 1, opacity: 0.8 });
+  window.NQChart.setLevels(lv, { fit: false });
+}
+function onMarkClick(marks) {
+  const m = marks[0];
+  select({ epoch: m.epoch, order: m.order || null, markers: marks.map((x) => x.id) });
+}
+function onCandleClick(candle) {
+  const b = SI.barForCandle(D, candle);
+  if (b) select({ epoch: b.epoch });
+}
+
+function renderList() {
+  $('list').innerHTML = tab === 'bars' ? SI.barsTableHtml(D, sel.epoch) : SI.ordersTableHtml(D, sel.order);
+  $('list').querySelectorAll('tbody tr').forEach((tr) => tr.onclick = () => {
+    if (tr.dataset.epoch === '') return;
+    select({ epoch: +tr.dataset.epoch, order: tr.dataset.order || null }, { scroll: false });
+  });
+}
+function setTab(t) { tab = t; $('tabBars').classList.toggle('on', t === 'bars'); $('tabOrders').classList.toggle('on', t === 'orders'); if (D) renderList(); }
+
+// ── wiring ────────────────────────────────────────────────────────────────────────────────────────────────────
+$('run').onclick = run;
+$('prevDay').onclick = () => stepDay(-1);
+$('nextDay').onclick = () => stepDay(1);
+$('date').onchange = run;
+$('variant').onchange = run;
+$('tabBars').onclick = () => setTab('bars');
+$('tabOrders').onclick = () => setTab('orders');
+$('onlyActed').onchange = (e) => document.body.classList.toggle('only-acted', e.target.checked);
+$('showStrikes').onchange = () => { if (D) drawStrikes(D.bars.find((b) => b.epoch === sel.epoch)); };
+document.addEventListener('keydown', (e) => {
+  if (!D || !D.bars.length || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const i = D.bars.findIndex((b) => b.epoch === sel.epoch);
+  const j = Math.max(0, Math.min(D.bars.length - 1, (i < 0 ? 0 : i) + (e.key === 'ArrowRight' ? 1 : -1)));
+  e.preventDefault();
+  select({ epoch: D.bars[j].epoch });
+});
+window.addEventListener('resize', () => { if (D) window.NQChart.setSelection({ epoch: sel.epoch, markers: [] }); });
+
+(async function init() {
+  if (await loadPickers()) { if (_q.get('date') && _q.get('variant')) run(); else setStatus('Pick a date and a strategy, then Run.'); }
+})();
+</script>
+</body>
+</html>

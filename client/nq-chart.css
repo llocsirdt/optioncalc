@@ -133,3 +133,8 @@
 .nq-val-tags, .nq-axis-labels { pointer-events: none; }
 .nq-val-tag text { font: 9px ui-monospace, Menlo, monospace; dominant-baseline: middle; }
 .nq-zoom-hit { cursor: crosshair; }
+
+/* Order marks (Strategy Inspector): the glyphs are drawn under the zoom hit-rect, which does the hit-testing */
+.nq-mark { pointer-events: none; }
+.nq-mark-halo { fill: #fff3c4; stroke: #e2a33c; stroke-width: 1.5; }
+.nq-sel-bar { fill: #ffe9a8; fill-opacity: 0.35; pointer-events: none; }

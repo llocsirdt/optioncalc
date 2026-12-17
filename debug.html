@@ -184,7 +184,10 @@
 </style>
 
 <header>
-  <h1>Strategy Debug <span class="ver">v3.15.0</span></h1>
+  <h1>Strategy Debug <span class="ver">v3.16.0</span>
+    <a id="inspectLink" href="inspect.html" target="_blank" rel="noopener" style="font:12px sans-serif;font-weight:400;margin-left:10px"
+       title="The same strategy and date in the Strategy Inspector: what the backtest engine does on that day, every order on the chart, and the signal at each 5-minute close"
+       onclick="this.href='inspect.html?date='+encodeURIComponent(document.getElementById('date').value)+'&amp;variant='+encodeURIComponent(document.getElementById('variant').value)+(new URLSearchParams(location.search).get('proxy')?'&amp;proxy='+encodeURIComponent(new URLSearchParams(location.search).get('proxy')):'')">🔍 Inspect in the backtest ↗</a></h1>
   <div class="ctl">
     <label>variant <select id="variant"></select></label>
     <label>date <input type="date" id="date"></label>

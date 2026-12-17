@@ -38,8 +38,10 @@ const etStamp = ms => { const d = new Date(new Date(ms).toLocaleString('en-US', 
 const isFive = a => ['1m', '5m', '15m', '60m'].every(tf => a[tf] && a[tf].bbupper != null && a[tf].bblower != null && a[tf].ema != null);
 
 // Load ALL 5m bars per day (not just 15m closes). Returns { date, bars:[{dt,analysis,fifteen}] }.
-function load5mDays(dir) {
-  const files = fs.readdirSync(dir).filter(f => /^backtest-[A-Z]+-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
+// `only` (optional): a predicate on the file name, for a caller that wants a few days and not the whole directory
+// (the Strategy Inspector reads one day plus the sessions before it).
+function load5mDays(dir, only) {
+  const files = fs.readdirSync(dir).filter(f => /^backtest-[A-Z]+-\d{4}-\d{2}-\d{2}\.json$/.test(f) && (typeof only !== 'function' || only(f))).sort();
   // OFFICIAL CLOSE (settles.json, optional: { "YYYY-MM-DD": close }). 0DTE NDX options settle on the official
   // 16:00 index close, which the 1m capture does not contain (its last candle closes at 15:59; on 2026-10-07
   // 31,154.66 vs the official 31,160.08). When the dataset carries it, the day gets a 16:00 bar priced at
@@ -222,7 +224,7 @@ function runDay5m(bars, signalFn, opts = {}) {
   const G = { WIDTH: (opts.geo && opts.geo.WIDTH) || WIDTH, buildOpen: (opts.geo && opts.geo.buildOpen) || buildOpen, coverLegs: (opts.geo && opts.geo.coverLegs) || coverLegs, capFrac: (opts.geo && opts.geo.capFrac != null) ? opts.geo.capFrac : null,
     capFracBear: opts.capFracBear != null ? opts.capFracBear : (opts.geo && opts.geo.capFracBear != null) ? opts.geo.capFracBear : null,   // bear spreads' own ceiling (v40-v42)
     minDebitFrac: (opts.geo && opts.geo.minDebitFrac != null) ? opts.geo.minDebitFrac : null };
-  // DECISION LOG (opts.decisionLog: an ARRAY the caller supplies; the Strategy Inspector, 2026-12-17). Every signal, and
+  // DECISION LOG (opts.decisionLog: an ARRAY the caller supplies; the Strategy Inspector, 2026-12-16). Every signal, and
   // every order the run places, fills, cancels or refuses, stamped with the bar it happened on. Action names follow the
   // live trader's decisions where one exists. Unset = nothing is recorded and nothing in the run changes.
   const DLOG = Array.isArray(opts.decisionLog) ? opts.decisionLog : null;
@@ -826,6 +828,7 @@ function runDay5m(bars, signalFn, opts = {}) {
       }
       if (!best) break;
       st.positions.push(best.hp); markBookDirty();
+      note({ action: 'hedge', kind: 'offset', legs: best.hp.legs, limit: best.hp.limit });
       if (enforceLegs) ledger.record(best.hp.legs);
       offSpent += best.cost; offCount++; bought++;
     }
@@ -1815,6 +1818,7 @@ function runDay5m(bars, signalFn, opts = {}) {
         if (plan && plan.wings.length) {
           for (const w of plan.wings) {
             st.positions.push({ side: 'wing', shortStrike: null, legs: w.legs, limit: w.cost, covered: false, pendingCover: null, coverLegs: null, coverLimit: null, hedge: true, wing: true, openEpoch: nowEpoch, openTime: nowET });
+            note({ action: 'hedge', kind: 'wing', legs: w.legs, limit: w.cost });
             wingSpent += w.cost * 100 * QTY; wingCount++; if (viaRaise) frWingCount++; placed++;
           }
           markBookDirty();
@@ -1878,6 +1882,7 @@ function runDay5m(bars, signalFn, opts = {}) {
         if (best <= w.h.debit + 1e-9 && gOk && !(enforceLegs && ledger.conflicts(w.h.ledgerLegs || w.h.legs))) {
           st.positions.push({ side: 'hedge', shortStrike: null, legs: w.h.legs, limit: w.h.debit, covered: false,
             pendingCover: null, coverLegs: null, coverLimit: null, hedge: true, floorRaise: true });
+          note({ action: 'hedge', kind: 'floor-raise', legs: w.h.legs, limit: w.h.debit, rested: true });
           if (enforceLegs) ledger.record(w.h.ledgerLegs || w.h.legs);
           frSpent += w.h.cost; frCount++; frLift += w.lift || 0; markBookDirty();
         } else if (i - w.bar >= frWorkBars) frExpired++;
@@ -1949,6 +1954,7 @@ function runDay5m(bars, signalFn, opts = {}) {
           for (const h of companion ? [best, companion] : [best]) {
             st.positions.push({ side: 'hedge', shortStrike: null, legs: h.legs, limit: h.debit, covered: false,
               pendingCover: null, coverLegs: null, coverLimit: null, hedge: true, floorRaise: true });
+            note({ action: 'hedge', kind: 'floor-raise', legs: h.legs, limit: h.debit });
             if (enforceLegs) ledger.record(ledgerLegsOf(h.legs));
             frSpent += h.cost; frCount++; frThisPass++;
             for (let j = 0; j < xs.length; j++) base[j] += FR.payoff(h.legs, xs[j], QTY) - h.cost;
@@ -1996,6 +2002,7 @@ function runDay5m(bars, signalFn, opts = {}) {
               st.positions.push({ side: 'fly', shortStrike: null, legs: f.legs, limit: f.cost, covered: false,
                 pendingCover: null, coverLegs: null, coverLimit: null, hedge: true, fly: true,
                 openEpoch: nowEpoch, openTime: nowET });
+              note({ action: 'hedge', kind: 'fly', legs: f.legs, limit: f.cost });
               flySpent += f.cost * 100 * QTY; flyCount++;
             }
             markBookDirty();
@@ -2477,6 +2484,7 @@ function runDay5m(bars, signalFn, opts = {}) {
         const plan = RH.harvestPlan(st.positions, mark, S, { band, step: 10, incr: legIncr, widths: [20, 40, 60], depth: 8, minRatio: hvRatio, target: 0, budget: hvBudget - hvSpent, slip: opts.harvestSlip != null ? opts.harvestSlip : 0.5, trend });
         for (const h of plan.hedges) {
           st.positions.push({ side: 'hedge', shortStrike: null, legs: h.legs, limit: h.debit, covered: false, pendingCover: null, coverLegs: null, coverLimit: null, hedge: true, openEpoch: nowEpoch, openTime: nowET });
+          note({ action: 'hedge', kind: 'harvest', legs: h.legs, limit: h.debit });
           hvSpent += h.cost; hvCount++; markBookDirty();
         }
       }

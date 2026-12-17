@@ -317,4 +317,4 @@ function availableDates() {
   return [...new Set(out)].sort();
 }
 
-module.exports = { cachedDayIsStale, dayIsComplete, runDayRecord, availableDates, iso };
+module.exports = { cachedDayIsStale, dayIsComplete, runDayRecord, resolveDay, availableDates, iso };

@@ -31,7 +31,9 @@
   };
   const REFRESH_MS = 4000;                 // interim; true real-time needs a streaming relay
   const INIT_BARS = 25;                    // default recent bars to show (until the user zooms)
-  const PREFS_KEY = 'nqChartPrefs.v1';     // localStorage: timeframe + enabled lines + zoom width
+  // localStorage: timeframe + enabled lines + zoom width. A host page with its own needs (the Strategy Inspector lives on
+  // 5m) names its own key before this loads, so it neither inherits nor overwrites the index page's choices.
+  const PREFS_KEY = (typeof window !== 'undefined' && window.NQ_CHART_PREFS_KEY) || 'nqChartPrefs.v1';
   const margin = { top: 8, right: 66, bottom: 22, left: 6 };
 
   let timeframe = '15m';
@@ -48,6 +50,12 @@
   // widens the y range to include them (e.g. every strike of a book); otherwise only the in-range ones show.
   let levels = [], levelsFit = false;
   let showTrades = true;                   // toggle for the open/cover markers
+  // ORDER MARKS (Strategy Inspector, 2026-12-16): one glyph per thing that happened to an order — {id, epoch, kind, side,
+  // text}; kind: open-placed | open-fill | open-end | cover-placed | cover-fill | hedge | refused. `epoch` is the moment
+  // it happened (a 5m CLOSE), so a mark sits on the candle that was closing then. Clickable: markClick gets the marks
+  // under the cursor; a click on a bare candle goes to candleClick. Separate from `trades`, which other pages use.
+  let marks = [], markHits = [], markClick = null, candleClick = null, markSel = new Set(), selEpoch = null;
+  const TF_MS = { '1m': 60e3, '5m': 300e3, '15m': 900e3, '60m': 3600e3, 'daily': 86400e3 };
   let ndxMode = false;                      // show values skewed to NDX terms (subtract the basis)
   let serverBasis = null;                   // { basis, source, asOf, ndx, nq } from the server
   let transform = d3.zoomIdentity;
@@ -174,6 +182,8 @@
     gClip.append('g').attr('class', 'nq-levels');    // host price levels (strikes, settle) behind the candles
     gClip.append('g').attr('class', 'nq-candles');
     gClip.append('g').attr('class', 'nq-trades');    // strategy open/cover markers (on top of candles)
+    gClip.append('rect').attr('class', 'nq-sel-bar').style('display', 'none');   // the candle a host page has selected
+    gClip.append('g').attr('class', 'nq-marks');     // order marks (Strategy Inspector)
 
     const gx = gPlot.append('g').attr('class', 'nq-axis nq-x-axis');
     const gy = gPlot.append('g').attr('class', 'nq-axis nq-y-axis');
@@ -457,6 +467,7 @@
 
     els._scales = { zx, y, i0, i1, baseX, innerW, innerH, shift };
     drawTrades(zx, y, i0, i1);
+    drawMarks(zx, y, i0, i1);
     updateBasisLabel();
     drawLastPriceTag();
     syncDateField();
@@ -538,6 +549,102 @@
       .attr('y', (d) => d.side === 'bull' ? 13 : -8)
       .attr('fill', (d) => d.side === 'bull' ? '#1b8a7e' : '#c62828')
       .text((d) => d.n > 1 ? d.n : '');
+  }
+
+  // The candle an instant belongs to: the last one that had started by then, if the instant is inside its span.
+  // -1 when no candle on this timeframe covers it (a gap, or outside the loaded window).
+  // Pure (the unit test calls it): starts = candle start times, ascending; span = one candle's length in ms.
+  function candleIndexFor(starts, span, ms) {
+    let lo = 0, hi = starts.length - 1, ans = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (starts[m] <= ms) { ans = m; lo = m + 1; } else hi = m - 1; }
+    return ans >= 0 && ms < starts[ans] + span ? ans : -1;
+  }
+  let _starts = null, _startsOf = null;
+  function candleAt(ms) {
+    if (_startsOf !== data) { _starts = data.map(d => d.t); _startsOf = data; }
+    return candleIndexFor(_starts, TF_MS[timeframe] || 300e3, ms);
+  }
+  // ORDER MARKS. Bull marks stack downward from the candle's low, bear and neutral marks upward from its high, one row
+  // per kind in the order things happen to an order. Marks of the same kind and side on one candle share a glyph with
+  // a count. A mark made at a 5m close sits on the candle that was closing (epoch - 1 ms), whatever the timeframe.
+  const MARK_ROW = ['open-placed', 'open-fill', 'open-end', 'cover-placed', 'cover-fill', 'hedge', 'refused'];
+  const MARK_PATH = {
+    up: 'M0,-6 L-5,3 L5,3 Z', down: 'M0,6 L-5,-3 L5,-3 Z', diamond: 'M0,-5 L5,0 L0,5 L-5,0 Z',
+    cross: 'M-4,-4 L4,4 M-4,4 L4,-4', square: 'M-4,-4 L4,-4 L4,4 L-4,4 Z', ring: 'M-3.5,0 A3.5,3.5 0 1,0 3.5,0 A3.5,3.5 0 1,0 -3.5,0 M-2,0 L2,0',
+  };
+  const markColor = (side) => side === 'bull' ? '#1b8a7e' : side === 'bear' ? '#d32f2f' : '#7e57c2';
+  function drawMarks(zx, y, i0, i1) {
+    const layer = els.gClip.select('.nq-marks');
+    const bar = els.gClip.select('.nq-sel-bar');
+    markHits = [];
+    const s = els._scales;
+    const selIdx = selEpoch != null && data.length ? candleAt(selEpoch - 1) : -1;
+    if (selIdx >= 0 && s) {
+      const w = Math.max(6, Math.abs(zx(1) - zx(0)));
+      bar.style('display', null).attr('x', zx(selIdx) - w / 2).attr('y', 0).attr('width', w).attr('height', s.innerH);
+    } else bar.style('display', 'none');
+    if (!marks.length || !data.length) { layer.selectAll('*').remove(); return; }
+    const groups = new Map();
+    for (const m of marks) {
+      const idx = candleAt(m.epoch - 1);
+      if (idx < 0 || idx < i0 - 1 || idx > i1 + 1) continue;
+      const below = m.side === 'bull';
+      const key = `${idx}|${m.kind}|${m.side}`;
+      const g = groups.get(key) || { key, idx, kind: m.kind, side: m.side, below, items: [] };
+      g.items.push(m); groups.set(key, g);
+    }
+    // rows: per candle and per direction, in MARK_ROW order
+    const rows = new Map();
+    const list = [...groups.values()].sort((a, b) => a.idx - b.idx || MARK_ROW.indexOf(a.kind) - MARK_ROW.indexOf(b.kind));
+    for (const g of list) {
+      const k = `${g.idx}|${g.below ? 'b' : 'a'}`, n = rows.get(k) || 0;
+      rows.set(k, n + 1);
+      const c = data[g.idx];
+      g.x = zx(g.idx);
+      g.y = g.below ? y(c.l) + 11 + n * 13 : y(c.h) - 11 - n * 13;
+      g.sel = g.items.some((m) => markSel.has(m.id));
+      markHits.push(g);
+    }
+    const sel = layer.selectAll('g.nq-mark').data(list, d => d.key);
+    sel.exit().remove();
+    const ent = sel.enter().append('g').attr('class', 'nq-mark');
+    ent.append('circle').attr('class', 'nq-mark-halo').attr('r', 9);
+    ent.append('path');
+    ent.append('title');
+    ent.append('text').attr('font-size', 8).attr('font-family', 'ui-monospace, Menlo, monospace').attr('text-anchor', 'start');
+    const merged = ent.merge(sel).attr('transform', d => `translate(${d.x},${d.y})`);
+    merged.select('.nq-mark-halo').style('display', d => d.sel ? null : 'none');
+    const hollow = (d) => d.kind === 'open-placed' || d.kind === 'cover-placed' || d.kind === 'open-end' || d.kind === 'refused';
+    merged.select('path')
+      .attr('d', d => d.kind === 'open-placed' || d.kind === 'open-fill' ? (d.below ? MARK_PATH.up : MARK_PATH.down)
+        : d.kind === 'cover-placed' || d.kind === 'cover-fill' ? MARK_PATH.diamond
+        : d.kind === 'open-end' ? MARK_PATH.cross : d.kind === 'hedge' ? MARK_PATH.square : MARK_PATH.ring)
+      .attr('fill', d => hollow(d) ? '#fff' : markColor(d.side))
+      .attr('fill-opacity', d => d.kind === 'open-end' || d.kind === 'refused' ? 0 : 1)
+      .attr('stroke', d => d.kind === 'refused' ? '#8a8a8a' : markColor(d.side))
+      .attr('stroke-width', d => hollow(d) ? 1.6 : 0.8);
+    merged.select('title').text(d => d.items.map(m => m.text).filter(Boolean).join('\n'));
+    merged.select('text').attr('x', 7).attr('y', 3).attr('fill', d => markColor(d.side)).text(d => d.items.length > 1 ? d.items.length : '');
+  }
+  // the mark glyph under a plot-space point, or null
+  function markAt(mx, my) {
+    let best = null, bd = 10 * 10;
+    for (const g of markHits) { const dd = (g.x - mx) * (g.x - mx) + (g.y - my) * (g.y - my); if (dd < bd) { bd = dd; best = g; } }
+    return best;
+  }
+  // Public: the order marks, and what a click does. opts.onClick(marks, candle) for a click on a glyph;
+  // opts.onCandle(candle) for a click on a bare candle. candle = { t (its start), end (its close), index, timeframe }.
+  function setMarkers(list, opts) {
+    marks = Array.isArray(list) ? list.filter(m => m && m.epoch != null && m.kind) : [];
+    if (opts && 'onClick' in opts) markClick = typeof opts.onClick === 'function' ? opts.onClick : null;
+    if (opts && 'onCandle' in opts) candleClick = typeof opts.onCandle === 'function' ? opts.onCandle : null;
+    if (els && data.length) render();
+  }
+  // Public: highlight marks (by id) and/or the candle that closed at `epoch`. Pass nothing to clear.
+  function setSelection(sel) {
+    markSel = new Set((sel && sel.markers) || []);
+    selEpoch = sel && sel.epoch != null ? sel.epoch : null;
+    if (els && data.length) render();
   }
 
   // Pan/zoom the view to fit the trade markers (so they're visible even if the default view is on the
@@ -673,6 +780,19 @@
         hoverY = my;
         updateCrosshair();
         updateReadout(data[hoverIndex]);
+        if (markClick || candleClick) els.zoomHit.style('cursor', markClick && markAt(mx, my) ? 'pointer' : null);
+      })
+      // A click (d3-zoom swallows the click that ends a drag, so this is a real one): a mark glyph if one is under the
+      // cursor, else the candle. Only when a host page asked for clicks.
+      .on('click', ev => {
+        const s = els._scales; if (!s || !(markClick || candleClick)) return;
+        const [mx, my] = d3.pointer(ev, els.gPlot.node());
+        const idx = Math.max(s.i0, Math.min(s.i1, Math.round(s.zx.invert(mx))));
+        const c = data[idx]; if (!c) return;
+        const candle = { t: c.t, end: c.t + (TF_MS[timeframe] || 300e3), index: idx, timeframe };
+        const g = markClick ? markAt(mx, my) : null;
+        if (g) markClick(g.items.slice(), { ...candle, t: data[g.idx].t, end: data[g.idx].t + (TF_MS[timeframe] || 300e3), index: g.idx });
+        else if (candleClick) candleClick(candle);
       })
       .on('mouseleave', () => { hoverIndex = null; hoverY = null; showRestingTags(); updateReadout(data[data.length - 1]); });
   }
@@ -789,7 +909,9 @@
     const bar = document.getElementById('nq-chart-tf-buttons');
     if (!bar) return;
     const allOn = lineTfs.size === TIMEFRAMES.length;
-    bar.innerHTML = TIMEFRAMES.map(tf => {
+    // a host-supplied series may not have every timeframe: offer only the ones it brought
+    const shown = staticMode && Object.keys(allData).length ? TIMEFRAMES.filter(tf => (allData[tf] || []).length) : TIMEFRAMES;
+    bar.innerHTML = shown.map(tf => {
       const c = (TF_COLORS[tf] || {}).mid || '#888';   // color-code each control to its line family
       return `<span class="nq-tf-group">` +
         `<button class="nq-tf-btn ${tf === timeframe ? 'active' : ''}" data-tf="${tf}" style="border-bottom:3px solid ${c}">${tfLabel(tf)}</button>` +
@@ -925,11 +1047,15 @@
     allData = byTf || {}; histMode = false; histData = {};
     if (opts && typeof opts.basis === 'number') serverBasis = { basis: opts.basis, source: opts.basisSource || 'host' };
     if (!els) return;
+    // a timeframe the host did not bring cannot stay selected: fall to the first one it did
+    if (!(allData[timeframe] || []).length) { const has = TIMEFRAMES.find(tf => (allData[tf] || []).length); if (has) { timeframe = has; lineTfs.add(has); } }
+    buildToolbar();
     rebuildSelected(); lastSig = null; resetView();
     if (data.length) updateReadout(data[data.length - 1]);
     if (pendingDate) { const d = pendingDate; pendingDate = null; goToDate(d.ymd, d.opts); }
   }
-  window.NQChart = { init, setTimeframe, refresh: () => load(false), setTrades, setShowTrades, jumpToDate: goToDate, setSeries, setLevels };
+  window.NQChart = { init, setTimeframe, refresh: () => load(false), setTrades, setShowTrades, jumpToDate: goToDate, setSeries, setLevels,
+    setMarkers, setSelection, fitRange: fitTimeRange, timeframe: () => timeframe, candleIndexFor };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

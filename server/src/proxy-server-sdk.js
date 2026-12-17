@@ -1400,6 +1400,48 @@ app.get('/api/v1/candle-spread/backtest', async (req, res) => {
   }
 });
 
+// STRATEGY INSPECTOR (inspect.html, 2026-12-16): one strategy on one date, run through the backtest engine the way the
+// baselines run it, with every order's life, the signal trace at each 5m close and the candles the engine read.
+//   GET /api/v1/candle-spread/inspect/dates                    -> the dates a pre-built dataset covers
+//   GET /api/v1/candle-spread/inspect?date=YYYY-MM-DD&variant=v9-20
+// The datasets are local-only (the deploy package ships server/ alone): on the deployed server a date is built on
+// demand from Schwab 1m history (about 48 days back) and families that need earlier sessions say so in `warnings`.
+const _inspectCache = new Map();   // `${fingerprint}|${variant}|${date}` -> response, newest last; a response is ~0.7 MB
+const INSPECT_CACHE_MAX = 12;
+app.get('/api/v1/candle-spread/inspect/dates', (req, res) => {
+  try {
+    const dates = require('./candle-spread/backtest/inspect-day').availableDates();
+    res.json({ dates, first: dates[0] || null, last: dates[dates.length - 1] || null, count: dates.length,
+      note: dates.length ? null : 'No pre-built dataset on this host: only dates Schwab still serves 1m history for (about 48 days) can be built.' });
+  } catch (e) { res.status(500).json({ error: 'Failed to list dates', message: e.message }); }
+});
+app.get('/api/v1/candle-spread/inspect', async (req, res) => {
+  const date = String(req.query.date || ''), variant = String(req.query.variant || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: 'date=YYYY-MM-DD required' });
+  if (!variant) return res.status(400).json({ error: 'variant required' });
+  const key = `${require('./candle-spread/config-fingerprint').fingerprint()}|${variant}|${date}`;
+  if (_inspectCache.has(key)) return res.json(_inspectCache.get(key));
+  try {
+    let priceHistory = null;
+    try {
+      const mc = require('./persistence/market-client').marketClient;
+      if (mc && typeof mc.priceHistory === 'function') priceHistory = mc.priceHistory.bind(mc);
+    } catch (e) { /* no market creds -> pre-built days only */ }
+    const out = await require('./candle-spread/backtest/inspect-day').inspectDay({ date, variant, priceHistory });
+    // a session still in progress is not kept: the next request must see the rest of the day
+    if (!out.warnings.some((w) => /still in progress/.test(w))) {
+      _inspectCache.set(key, out);
+      for (const k of [..._inspectCache.keys()].slice(0, Math.max(0, _inspectCache.size - INSPECT_CACHE_MAX))) _inspectCache.delete(k);
+    }
+    res.json(out);
+  } catch (e) {
+    if (e.code === 'BAD_DATE') return res.status(400).json({ error: e.message });
+    if (e.code === 'NO_VARIANT') return res.status(404).json({ error: 'Unknown strategy', variant });
+    if (e.code === 'NO_DATASET' || e.code === 'NO_SESSION') return res.status(404).json({ error: e.message, code: e.code, date });
+    res.status(500).json({ error: 'Inspector run failed', message: e.message });
+  }
+});
+
 // Chains cache management endpoints
 app.get('/api/v1/admin/chains', async (req, res) => {
   try {
