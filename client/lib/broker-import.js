@@ -100,31 +100,55 @@ function buildOptionArrayFromCsv(csvText, sourceKey) {
     throw new Error('Could not detect the brokerage for this CSV — pick a source explicitly.');
   }
 
-  const { legs, skippedCount, totalRows } = parser.extractLegs(csvText);
+  // closingCount / unmatchedClosing are optional in the adapter contract: a parser that does not read closing
+  // orders simply leaves them out.
+  const { legs, skippedCount, totalRows, unmatchedClosing = [] } = parser.extractLegs(csvText);
   const groups = groupLegsByExpiration(legs).map((group) => ({
     ...group,
+    closingCount: group.legs.filter((leg) => leg.closing).length,
     optionArrayString: legsToOptionArrayString(group.legs),
     // Parallel to the leg string, for the playback slider. A parser with no times yields nulls, which the
     // slider reads as "no timeline" and falls back to counting positions.
     legEpochs: group.legs.map((leg) => (Number.isFinite(leg.tradeEpoch) ? leg.tradeEpoch : null)),
   }));
-  return { groups, skippedCount, totalRows, source: key };
+  return { groups, skippedCount, totalRows, source: key, unmatchedClosing };
+}
+
+// "40 legs, 2 of them closing orders" — so it is visible that buy/sell-to-close orders were applied.
+function brokerImportLegCountText(group) {
+  const n = group.legs.length;
+  const c = group.closingCount || 0;
+  return `${n} leg${n === 1 ? '' : 's'}${c ? `, ${c} of them closing order${c === 1 ? '' : 's'}` : ''}`;
+}
+
+// Closing orders whose opening is not in the file (see broker-parsers/fidelity.js). They were left out, and
+// the user has to be told: the positions shown are then larger than the account's. '' when there are none.
+function brokerImportUnmatchedHtml(unmatched) {
+  if (!unmatched || !unmatched.length) return '';
+  const contracts = unmatched.reduce((s, u) => s + Math.abs(u.qty), 0);
+  const items = unmatched
+    .map((u) => `${u.qty > 0 ? 'bought' : 'sold'} to close ${Math.abs(u.qty)} ${u.root} ${u.expiration} ${u.strike} ${u.type === 'c' ? 'call' : 'put'}`)
+    .join('; ');
+  return `<p class="broker-import-error">${contracts} closing contract${contracts === 1 ? ' was' : 's were'} left out: `
+    + `${contracts === 1 ? 'its' : 'their'} opening is not in this file, so there is no position here to reduce. `
+    + `Export a date range that includes the day ${contracts === 1 ? 'it was' : 'they were'} opened. (${items})</p>`;
 }
 
 function renderBrokerImportResults(result) {
   const container = document.getElementById('broker-import-results');
   if (!container) return;
 
+  const unmatchedHtml = brokerImportUnmatchedHtml(result.unmatchedClosing);
   if (result.groups.length === 0) {
-    container.innerHTML = '<p>No opening option transactions found in this CSV.</p>';
+    container.innerHTML = '<p>No opening option transactions found in this CSV.</p>' + unmatchedHtml;
     return;
   }
 
   const label = (window.BrokerImportParsers[result.source] || {}).label || result.source;
-  container.innerHTML = `<p class="broker-import-source">Detected source: ${label}</p>` + result.groups
+  container.innerHTML = `<p class="broker-import-source">Detected source: ${label}</p>` + unmatchedHtml + result.groups
     .map((group, index) => `
       <div class="broker-import-group">
-        <strong>${group.root} — exp ${group.expiration}</strong> (${group.legs.length} leg${group.legs.length === 1 ? '' : 's'})
+        <strong>${group.root} — exp ${group.expiration}</strong> (${brokerImportLegCountText(group)})
         <div class="broker-import-code">${group.optionArrayString}</div>
         <button onclick="loadBrokerImportGroupIntoTextarea(${index})">Load into calculator</button>
       </div>
@@ -142,6 +166,8 @@ function runBrokerImport(csvText, sourceKey) {
     // calculator so "choose file → Import" is all that's needed. Multiple
     // groups (e.g. several expirations/underlyings) still show a picker.
     if (result.groups.length === 1) {
+      // The panel normally stays shut on this path; a closing order that was left out must still be seen.
+      if (result.unmatchedClosing && result.unmatchedClosing.length) showBrokerImportPanel();
       renderBrokerImportResults(result);
       loadBrokerImportGroupIntoTextarea(0);
     } else {
