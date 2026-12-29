@@ -2973,21 +2973,17 @@ function processInput() {
     
     // Display the processed output
 
-    // Aggregate net put/call quantity at each strike, for the position columns
-    // in the curve table below.
-    const aggregateOptionsByStrike = (options) => {
-      const byStrike = new Map(); // strike -> { put, call }
-      (options || []).forEach(opt => {
-        if (!opt.type || opt.strike == null || opt.qty === 0) return;
-        if (!byStrike.has(opt.strike)) byStrike.set(opt.strike, { put: 0, call: 0 });
-        const entry = byStrike.get(opt.strike);
-        if (opt.type === 'c') entry.call += opt.qty;
-        else if (opt.type === 'p') entry.put += opt.qty;
+    // The put and call held at each strike, for the position columns in the curve table below. Each is
+    // that contract's entry from ClosedPositions.tally (closed-positions.js): the net quantity, plus how
+    // much of each side has been closed, so a position that was bought back still shows where it was.
+    const aggregateOptionsByStrike = (legsOldestFirst) => {
+      const byStrike = new Map(); // strike -> { put, call }, each a tally entry or null
+      ClosedPositions.tally(legsOldestFirst).forEach(c => {
+        if (!byStrike.has(c.strike)) byStrike.set(c.strike, { put: null, call: null });
+        byStrike.get(c.strike)[c.type === 'c' ? 'call' : 'put'] = c;
       });
       return byStrike;
     };
-
-    const signedQty = (q) => (q === 0 ? '' : (q > 0 ? `+${q}` : `${q}`));
 
     // Exact position value at expiration for a given underlying price — the same
     // piecewise-linear payoff calculatePortfolioValueAtExpiration samples, so an
@@ -3009,8 +3005,10 @@ function processInput() {
     // rows. A held strike that falls between sampled prices gets its OWN row
     // inserted at the true strike (value computed exactly) rather than snapping to
     // a nearby sampled price, which would be misleading in real-time analysis.
-    const formatCurveTable = (curve, cost, options) => {
-      const byStrike = aggregateOptionsByStrike(options);
+    // `options` values the rows (order does not matter); `legsOldestFirst` is the same legs in trade order,
+    // which is what tells a closed position from an open one.
+    const formatCurveTable = (curve, cost, options, legsOldestFirst) => {
+      const byStrike = aggregateOptionsByStrike(legsOldestFirst);
 
       const rows = curve.map(p => ({
         price: p.closingPrice,
@@ -3023,9 +3021,7 @@ function processInput() {
       byStrike.forEach((qtys, strike) => {
         const exact = rows.find(r => !r.inserted && Math.abs(r.price - strike) < EPS);
         if (exact) {
-          exact.pos = exact.pos
-            ? { put: exact.pos.put + qtys.put, call: exact.pos.call + qtys.call }
-            : { ...qtys };
+          exact.pos = { ...qtys };
         } else {
           rows.push({ price: strike, value: valueAtPrice(options, strike), pos: { ...qtys }, inserted: true });
         }
@@ -3034,12 +3030,9 @@ function processInput() {
       rows.sort((a, b) => a.price - b.price);
 
       // Put/call cells colored like the live options chain: long (positive qty)
-      // is white on green, short (negative) is white on red, empty otherwise.
-      const qtyCell = (q) => {
-        if (!q) return '<td></td>';
-        const cls = q > 0 ? 'position-long' : 'position-short';
-        return `<td class="${cls}">${signedQty(q)}</td>`;
-      };
+      // is white on green, short (negative) is white on red, empty otherwise. A contract that was closed
+      // or reduced says so: a paler tint and the closed quantity in parentheses (closed-positions.js).
+      const qtyCell = (contract) => ClosedPositions.cellHtml(contract);
 
       const body = rows.map(r => {
         const diff = r.value - cost;
@@ -3048,7 +3041,7 @@ function processInput() {
         const cls = r.pos ? (r.inserted ? ' class="curve-strike-row curve-strike-inserted"' : ' class="curve-strike-row"') : '';
         const title = r.inserted ? ' title="Exact held strike, inserted between sampled prices"' : '';
         return `<tr${cls}${title}><td>${r.price}</td><td>$${r.value.toFixed(0)}</td>` +
-               `<td class="${diffClass}">${diffStr}</td>${qtyCell(r.pos ? r.pos.call : 0)}${qtyCell(r.pos ? r.pos.put : 0)}</tr>`;
+               `<td class="${diffClass}">${diffStr}</td>${qtyCell(r.pos ? r.pos.call : null)}${qtyCell(r.pos ? r.pos.put : null)}</tr>`;
       }).join('');
 
       // Stash the position + cost basis so updateCurveSelectedStrikes() can value and INJECT
@@ -3081,7 +3074,8 @@ function processInput() {
     // Key Points. Uses the shared analyzePortfolioRisk so the numbers match.
     outputStr += renderAggregateRisk();
 
-    outputStr += formatCurveTable(data, fullCost, fullOptionArray);
+    const bookOldestFirst = ClosedPositions.oldestFirst(fullOptionArray);
+    outputStr += formatCurveTable(data, fullCost, fullOptionArray, bookOldestFirst);
 
     if (keyPoints.length > 0) {
       outputStr += `
@@ -3093,7 +3087,10 @@ function processInput() {
     if (combinedData.length > 0) {
       const combinedOptionsForTable = fullOptionArray.concat(tempOptionArray);
 
-      outputStr += formatCurveTable(combinedData, combinedCost, combinedOptionsForTable);
+      // The what-if legs come after everything already in the book, so one that offsets a held contract
+      // shows as closing it.
+      outputStr += formatCurveTable(combinedData, combinedCost, combinedOptionsForTable,
+        bookOldestFirst.concat(ClosedPositions.oldestFirst(tempOptionArray)));
 
       // Find key points on combined curve as well (vs the combined cost basis) — below its table.
       const combinedKeyPoints = ChartModule.findKeyPointsOnCurve(combinedData, combinedCost);

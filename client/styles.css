@@ -120,6 +120,36 @@ pre {
   text-align: center;
 }
 
+/* CLOSED / REDUCED (client/lib/closed-positions.js). A contract with nothing left gets a PALE tint of the
+   side that was closed (red for a short bought back, green for a long sold, grey if both happened) with
+   the closed quantity in parentheses. A contract that is still held keeps its solid colour and carries the
+   closed part in parentheses after the held quantity. */
+.curve-table td.position-closed {
+  text-align: center;
+  font-weight: 600;
+}
+.curve-table td.closed-short {
+  background-color: #fbdcd9;
+  color: #c62828;
+}
+.curve-table td.closed-long {
+  background-color: #dcefdd;
+  color: #2e7d32;
+}
+.curve-table td.closed-both {
+  background-color: #e6e6e6;
+  color: #555;
+}
+/* The held cells are capped at 20px for the chain; "-2 (-1)" needs the room. */
+.curve-table td.position-reduced {
+  max-width: none;
+}
+.curve-table td .closed-qty {
+  font-weight: 400;
+  font-size: 13px;
+  margin-left: 3px;
+}
+
 /* A strike currently SELECTED via an offset card / chain click — mirrors the option-chain
    highlight on the value curve. The selected call/put cell is bordered in the SAME light
    shades the chain's selected cells use: lime green #9bff9b for long (buy/ask), light pink
