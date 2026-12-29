@@ -17,8 +17,10 @@
 // WHAT IS SHOWN. The closed quantity goes in parentheses, signed as the CLOSING ORDER was, which is the
 // opposite of the position it closed (the user's rule, 2026-12-28): a buy to close is (+2), a sell to close
 // is (-2). A cell then reads as arithmetic: -2 (+1) was short 3 and had 1 bought back.
-//   nothing left    pale tint of the side that was closed; a short bought back is  (+2)  on pale red
+//   nothing left    pale tint of the side that was closed; a short bought back is  0 (+2)  on pale red
 //   still held      the usual solid cell, then the closed part:  -2 (+1)
+// The quantity still held always comes first, a 0 included (the user's rule, 2026-12-28), so every marked
+// cell has the same shape: what is left, then what was closed.
 (function () {
   const isLeg = (o) => !!o && (o.type === 'c' || o.type === 'p') && o.strike != null
     && Number.isFinite(o.qty) && o.qty !== 0;
@@ -81,7 +83,8 @@
     if (!closed) return `<td class="${held}">${signed(net)}</td>`;
     if (!net) {
       const side = c.closedLong && c.closedShort ? 'closed-both' : c.closedLong ? 'closed-long' : 'closed-short';
-      return `<td class="position-closed ${side}" title="${titleText(c)}">${closed}</td>`;
+      return `<td class="position-closed ${side}" title="${titleText(c)}">0`
+        + `<span class="closed-qty">${closed}</span></td>`;
     }
     return `<td class="${held} position-reduced" title="${titleText(c)}">${signed(net)}`
       + `<span class="closed-qty">${closed}</span></td>`;

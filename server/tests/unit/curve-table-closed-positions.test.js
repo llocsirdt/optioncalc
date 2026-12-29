@@ -5,7 +5,8 @@
 //   client/styles.css                the paler tints
 // The table shows the net quantity at each strike, so a position that had been bought back left a blank cell and
 // one that was partly closed just showed a smaller number. What this guards:
-//   - a contract with nothing left shows the closed quantity in parentheses on a pale tint of the side it was on
+//   - a contract with nothing left shows 0 and then the closed quantity in parentheses, on a pale tint of the side
+//     it was on; the quantity still held always comes first, a 0 included   (the user's rule, 2026-12-28)
 //   - the number in parentheses is signed as the closing order, the opposite of the position it closed: a buy to
 //     close is (+n), a sell to close is (-n)   (the user's rule, 2026-12-28)
 //   - a contract still held keeps its solid cell and carries the closed part in parentheses after it
@@ -99,9 +100,9 @@ eq(CP.cellHtml(null), '<td></td>', '3a nothing at this strike: an empty cell');
 eq(CP.cellHtml(undefined), '<td></td>', '3b same for undefined');
 eq(cell(1, 0, 0), '<td class="position-long">+1</td>', '3c a long with no closes: the cell as it always was');
 eq(cell(-2, 0, 0), '<td class="position-short">-2</td>', '3d a short with no closes: the cell as it always was');
-eq(cell(0, 0, 2), '<td class="position-closed closed-short" title="none held now · 2 short closed (bought back)">(+2)</td>', '3e a short closed in full by a buy: pale red, (+2)');
-eq(cell(0, 1, 0), '<td class="position-closed closed-long" title="none held now · 1 long closed (sold)">(-1)</td>', '3f a long closed in full by a sell: pale green, (-1)');
-eq(cell(0, 1, 1), '<td class="position-closed closed-both" title="none held now · 1 long closed (sold) · 1 short closed (bought back)">(-1) (+1)</td>', '3g both sides closed: grey, both numbers');
+eq(cell(0, 0, 2), '<td class="position-closed closed-short" title="none held now · 2 short closed (bought back)">0<span class="closed-qty">(+2)</span></td>', '3e a short closed in full by a buy: pale red, 0 then (+2)');
+eq(cell(0, 1, 0), '<td class="position-closed closed-long" title="none held now · 1 long closed (sold)">0<span class="closed-qty">(-1)</span></td>', '3f a long closed in full by a sell: pale green, 0 then (-1)');
+eq(cell(0, 1, 1), '<td class="position-closed closed-both" title="none held now · 1 long closed (sold) · 1 short closed (bought back)">0<span class="closed-qty">(-1) (+1)</span></td>', '3g both sides closed: grey, 0 then both numbers');
 eq(cell(-2, 0, 1), '<td class="position-short position-reduced" title="short 2 now · 1 short closed (bought back)">-2<span class="closed-qty">(+1)</span></td>', '3h a reduced short: solid red, -2 then (+1) for the buy');
 eq(cell(3, 2, 0), '<td class="position-long position-reduced" title="long 3 now · 2 long closed (sold)">+3<span class="closed-qty">(-2)</span></td>', '3i a reduced long: solid green, +3 then (-2) for the sell');
 eq(cell(1, 0, 2), '<td class="position-long position-reduced" title="long 1 now · 2 short closed (bought back)">+1<span class="closed-qty">(+2)</span></td>', '3j a short closed and a long opened: solid green with the buy that closed the short after it');
@@ -133,10 +134,10 @@ const BOOK = OLDEST.slice().reverse().join(',');
 const t = table({ optionArray: BOOK });
 ok(!/Error:/.test(t.html), '4a the book processes without an error');
 eq(Object.keys(t.rows), ['27900', '27930', '27940', '27950', '27960', '27980'], '4b a strike that was closed in full still has a marked row');
-eq([cls(t.rows['27900'][0]), txt(t.rows['27900'][0])], ['position-closed closed-long', '(-1)'], '4c 27900 call, long sold: pale green (-1)');
+eq([cls(t.rows['27900'][0]), txt(t.rows['27900'][0])], ['position-closed closed-long', '0 (-1)'], '4c 27900 call, long sold: pale green 0 (-1)');
 eq([cls(t.rows['27930'][0]), txt(t.rows['27930'][0])], ['position-short position-reduced', '-2 (+1)'], '4d 27930 call, short 3 with 1 bought back: -2 (+1)');
 eq(t.rows['27940'][0], '<td class="position-long">+1</td>', '4e 27940 call, untouched: the plain cell');
-eq([cls(t.rows['27950'][1]), txt(t.rows['27950'][1])], ['position-closed closed-both', '(-1) (+1)'], '4f 27950 put, closed both ways: grey, both numbers');
+eq([cls(t.rows['27950'][1]), txt(t.rows['27950'][1])], ['position-closed closed-both', '0 (-1) (+1)'], '4f 27950 put, closed both ways: grey, 0 and both numbers');
 eq(t.rows['27950'][0], '<td></td>', '4g and nothing in its Calls cell');
 eq([cls(t.rows['27960'][0]), txt(t.rows['27960'][0])], ['position-long position-reduced', '+1 (+2)'], '4h 27960 call, short closed then long opened: +1 (+2)');
 eq(t.rows['27980'][0], '<td class="position-short">-1</td>', '4i 27980 call, untouched: the plain cell');
@@ -144,9 +145,9 @@ ok(/class="curve-strike-row"><td>27900<\/td>/.test(t.html), '4j the fully closed
 
 // the array is read newest first: the same legs the other way round close the other side
 const flipped = table({ optionArray: '-2c27920@-1218,2c27920@668,1c27940@300' });
-eq([cls(flipped.rows['27920'][0]), txt(flipped.rows['27920'][0])], ['position-closed closed-long', '(-2)'], '4k bought first then sold: a long was closed, by a sell');
+eq([cls(flipped.rows['27920'][0]), txt(flipped.rows['27920'][0])], ['position-closed closed-long', '0 (-2)'], '4k bought first then sold: a long was closed, by a sell');
 const asTraded = table({ optionArray: '2c27920@668,-2c27920@-1218,1c27940@300' });
-eq([cls(asTraded.rows['27920'][0]), txt(asTraded.rows['27920'][0])], ['position-closed closed-short', '(+2)'], '4l sold first then bought back: a short was closed, by a buy');
+eq([cls(asTraded.rows['27920'][0]), txt(asTraded.rows['27920'][0])], ['position-closed closed-short', '0 (+2)'], '4l sold first then bought back: a short was closed, by a buy');
 
 // a book with no closes: every cell is one the table drew before this feature
 const openOnly = table({ optionArray: '1c27900@700,-2c27920@-900,1c27940@300,1p27800@200,-1p27780@-150' });
@@ -158,7 +159,7 @@ ok(!/position-closed|position-reduced|closed-qty/.test(openOnly.html), '4n and c
 // trade times, handed over the way an import or a strategy run hands them, decide the order when every leg has one
 sandbox.setPositionTimes('2c27920@668,-2c27920@-1218,1c27940@300', [100, 200, 300]);
 const timed = table({ optionArray: '2c27920@668,-2c27920@-1218,1c27940@300' });
-eq([cls(timed.rows['27920'][0]), txt(timed.rows['27920'][0])], ['position-closed closed-long', '(-2)'], '4o with times the buy came first: a long was closed');
+eq([cls(timed.rows['27920'][0]), txt(timed.rows['27920'][0])], ['position-closed closed-long', '0 (-2)'], '4o with times the buy came first: a long was closed');
 
 // what-if legs (tempOptionArray) come after the book: one that offsets a held contract shows as closing it
 const whatIf = table({ optionArray: '-2c27920@-1218,1c27940@300', tempOptionArray: '1c27920@400' }, 1);
@@ -195,7 +196,7 @@ eq(derived, { c27920: { closedLong: 0, closedShort: 2 }, p27800: { closedLong: 1
 const sorted = (o) => Object.keys(o).sort().map((k) => [k, o[k]]);
 eq(sorted(derived), sorted(flagged), '5c which is exactly what Fidelity flagged as CLOSING');
 const imp = table({ optionArray: imported.optionArrayString });
-eq([cls(imp.rows['27920'][0]), txt(imp.rows['27920'][0])], ['position-closed closed-short', '(+2)'], '5d the imported book shows the bought-back call as pale red (+2)');
+eq([cls(imp.rows['27920'][0]), txt(imp.rows['27920'][0])], ['position-closed closed-short', '0 (+2)'], '5d the imported book shows the bought-back call as pale red 0 (+2)');
 eq([cls(imp.rows['27800'][1]), txt(imp.rows['27800'][1])], ['position-long position-reduced', '+2 (-1)'], '5e and the partly sold put as +2 (-1)');
 eq(imp.rows['27900'][0], '<td class="position-long">+1</td>', '5f with the untouched call as it was');
 
@@ -210,7 +211,7 @@ const tint = (c) => (css.match(new RegExp(`td\\.${c} \\{[^}]*background-color: (
 ok(tint('closed-short') && tint('closed-long') && tint('closed-both'), '6c each kind of closed cell has its own background');
 ok(new Set([tint('closed-short'), tint('closed-long'), tint('closed-both'), '#f44336', '#4caf50']).size === 5, '6d and none of them is the solid red or green of a held position');
 const ver = (index.match(/Option Calc v(\d+)\.(\d+)\.(\d+)/) || []).slice(1).map(Number);
-ok(ver.length === 3 && (ver[0] > 3 || (ver[0] === 3 && ver[1] >= 22)), `6e index.html version was bumped for this change (v${ver.join('.')})`);
+ok(ver.length === 3 && (ver[0] > 3 || (ver[0] === 3 && ver[1] >= 23)), `6e index.html version was bumped for this change (v${ver.join('.')})`);
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
