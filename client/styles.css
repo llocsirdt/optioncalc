@@ -122,8 +122,8 @@ pre {
 
 /* CLOSED / REDUCED (client/lib/closed-positions.js). A contract with nothing left gets a PALE tint of the
    side that was closed (red for a short bought back, green for a long sold, grey if both happened) with
-   the closed quantity in parentheses. A contract that is still held keeps its solid colour and carries the
-   closed part in parentheses after the held quantity. */
+   the closed quantity in parentheses, signed as the closing order (a buy to close is +). A contract that is
+   still held keeps its solid colour and carries the closed part in parentheses after the held quantity. */
 .curve-table td.position-closed {
   text-align: center;
   font-weight: 600;

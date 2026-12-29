@@ -14,10 +14,11 @@
 // THE ORDER. The optionArray is newest first, oldest last (strategy-positions.js, ORDERING CONVENTION; the
 // playback slider relies on the same thing). Trade times are the better clock when every leg has one.
 //
-// WHAT IS SHOWN. The closed quantity goes in parentheses, signed as the side it was on: a short that was
-// bought back is (-2), a long that was sold is (+2).
-//   nothing left    pale tint of the side that was closed, e.g.  (-2)
-//   still held      the usual solid cell, then the closed part,  -2 (-1)
+// WHAT IS SHOWN. The closed quantity goes in parentheses, signed as the CLOSING ORDER was, which is the
+// opposite of the position it closed (the user's rule, 2026-12-28): a buy to close is (+2), a sell to close
+// is (-2). A cell then reads as arithmetic: -2 (+1) was short 3 and had 1 bought back.
+//   nothing left    pale tint of the side that was closed; a short bought back is  (+2)  on pale red
+//   still held      the usual solid cell, then the closed part:  -2 (+1)
 (function () {
   const isLeg = (o) => !!o && (o.type === 'c' || o.type === 'p') && o.strike != null
     && Number.isFinite(o.qty) && o.qty !== 0;
@@ -54,10 +55,11 @@
 
   const signed = (q) => (q > 0 ? `+${q}` : `${q}`);
 
+  // Signed as the closing order: selling a long is (-n), buying back a short is (+n).
   function closedText(c) {
     const parts = [];
-    if (c.closedLong) parts.push(`(+${c.closedLong})`);
-    if (c.closedShort) parts.push(`(-${c.closedShort})`);
+    if (c.closedLong) parts.push(`(-${c.closedLong})`);
+    if (c.closedShort) parts.push(`(+${c.closedShort})`);
     return parts.join(' ');
   }
 
